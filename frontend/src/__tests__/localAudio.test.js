@@ -162,6 +162,7 @@ describe('player local Linux audio output integration', () => {
     expect(localPlayerPlay.mock.calls[0][0].playlist[0].file).toBe(
       'Artist - Song.mp3'
     )
+    expect(localPlayerPlay.mock.calls[0][0].volume).toBeUndefined()
 
     player.pause()
     expect(localPlayerPause).toHaveBeenCalledTimes(1)
@@ -172,12 +173,15 @@ describe('player local Linux audio output integration', () => {
     player.next()
     expect(localPlayerNext).toHaveBeenCalledTimes(1)
 
-    // Fast WebSocket volume path fires immediately on first move
+    // Fast WebSocket volume path fires immediately on first move and persists
     player.setVolume(0.42)
     expect(sendLocalPlayerVolume).toHaveBeenCalledWith({
       volume: 0.42,
       muted: false,
     })
+    expect(
+      globalThis.localStorage.getItem('downtify-local-player-volume')
+    ).toBe('0.42')
 
     // OS lockscreen / notification media session handlers route to local server
     mediaHandlers.seekto?.({ seekTime: 45 })

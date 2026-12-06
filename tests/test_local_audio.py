@@ -884,3 +884,42 @@ def test_ha_speaker_http_routes_and_token_privacy(monkeypatch, tmp_path):
         assert test_res.json()['ok'] is True
         assert test_res.json()['friendly_name'] == 'Studio Monitors'
         assert secret_token not in test_res.text
+
+
+def test_local_audio_player_persists_volume_across_restarts(
+    monkeypatch, tmp_path
+):
+    song = tmp_path / 'song.mp3'
+    song.write_bytes(b'fake-mp3')
+    state_file = tmp_path / 'local_player_state.json'
+    runners: list[_FakeRunner] = []
+    events: list[dict[str, Any]] = []
+
+    p1 = _make_test_player(monkeypatch, tmp_path, runners, events)
+    p1._state_path = state_file
+
+    async def _run() -> None:
+        await p1.set_volume(volume=0.32, muted=True)
+        assert state_file.is_file()
+
+        p2 = LocalAudioPlayer(
+            resolve_library=p1._resolve_library,
+            resolve_stream=p1._resolve_stream,
+            get_settings=p1._get_settings,
+            broadcast=p1._broadcast,
+            runner_factory=p1._runner_factory,
+            state_path=state_file,
+        )
+        assert p2.volume == pytest.approx(0.32)
+        assert p2.is_muted is True
+
+        snap = await p2.play(
+            playlist=[{'file': 'song.mp3', 'title': 'S', 'artist': 'A'}],
+            index=0,
+        )
+        assert snap['volume'] == pytest.approx(0.32)
+        assert snap['is_muted'] is True
+        assert runners[-1].started_with is not None
+        assert runners[-1].started_with['volume'] == pytest.approx(0.32)
+
+    asyncio.run(_run())

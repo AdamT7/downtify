@@ -1414,12 +1414,14 @@ class LocalAudioPlayer:
         get_settings: SettingsProvider,
         broadcast: Optional[BroadcastFn] = None,
         runner_factory: Optional[RunnerFactory] = None,
+        state_path: Optional[Path] = None,
     ) -> None:
         self._resolve_library = resolve_library
         self._resolve_stream = resolve_stream
         self._get_settings = get_settings
         self._broadcast = broadcast
         self._runner_factory = runner_factory or _default_runner_factory
+        self._state_path = state_path
 
         self._lock = asyncio.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1435,6 +1437,7 @@ class LocalAudioPlayer:
         self.duration: float = 0.0
         self.volume: float = 0.85
         self.is_muted: bool = False
+        self._load_persisted_state()
         self.playback_rate: float = 1.0
         self.repeat_mode: str = 'off'  # 'off' | 'all' | 'one'
         self.shuffle: bool = False
@@ -1445,6 +1448,37 @@ class LocalAudioPlayer:
         self._active_is_url: bool = False
         self._active_backend: str = ''
         self._last_broadcast: float = 0.0
+
+    def _load_persisted_state(self) -> None:
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding='utf-8'))
+        except Exception:
+            return
+        if not isinstance(raw, dict):
+            return
+        if isinstance(raw.get('volume'), (int, float)):
+            self.volume = max(0.0, min(1.0, float(raw['volume'])))
+        if isinstance(raw.get('is_muted'), bool):
+            self.is_muted = raw['is_muted']
+
+    def _save_persisted_state(self) -> None:
+        if self._state_path is None:
+            return
+        payload = json.dumps({
+            'volume': round(self.volume, 4),
+            'is_muted': self.is_muted,
+        })
+        try:
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_path.with_suffix('.tmp')
+            tmp.write_text(payload, encoding='utf-8')
+            tmp.replace(self._state_path)
+        except OSError:
+            logger.opt(exception=True).debug(
+                'Could not persist local player volume'
+            )
 
     def config(self) -> dict[str, Any]:
         return effective_local_audio_settings(self._get_settings())
@@ -1835,10 +1869,15 @@ class LocalAudioPlayer:
     ) -> dict[str, Any]:
         async with self._lock:
             self._loop = asyncio.get_running_loop()
+            volume_changed = False
             if volume is not None:
                 self.volume = max(0.0, min(1.0, float(volume)))
+                volume_changed = True
             if muted is not None:
                 self.is_muted = bool(muted)
+                volume_changed = True
+            if volume_changed:
+                self._save_persisted_state()
             if playback_rate is not None:
                 self.playback_rate = max(0.5, min(3.0, float(playback_rate)))
             if repeat in {'off', 'all', 'one'}:
@@ -2028,6 +2067,8 @@ class LocalAudioPlayer:
                     self.is_muted = False
             if muted is not None:
                 self.is_muted = bool(muted)
+            if volume is not None or muted is not None:
+                self._save_persisted_state()
             if self.is_playing and self._runner is not None:
                 handled = self._runner.set_volume(self.volume, self.is_muted)
                 if not handled and self._active_target:

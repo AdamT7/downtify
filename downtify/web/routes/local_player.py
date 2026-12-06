@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from downtify.core import paths
 from downtify.player import ha_speaker
 from downtify.player import stream as stream_mod
 from downtify.player.local_audio import (
@@ -65,6 +66,7 @@ def build_local_player() -> LocalAudioPlayer:
         resolve_stream=_resolve_stream,
         get_settings=lambda: state.settings,
         broadcast=state.connections.broadcast,
+        state_path=paths.DATABASE_DIR / 'local_player_state.json',
     )
 
 

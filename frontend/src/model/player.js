@@ -17,6 +17,7 @@ import {
 } from '/src/model/normalization'
 
 const VOLUME_KEY = 'downtify-player-volume'
+const LOCAL_VOLUME_KEY = 'downtify-local-player-volume'
 const RATE_KEY = 'downtify-player-rate'
 const SESSION_KEY = 'downtify-player-session'
 const OUTPUT_KEY = 'downtify-audio-output'
@@ -46,6 +47,25 @@ function storage() {
   }
 }
 
+function readSavedVolume(key, fallback) {
+  const raw = storage()?.getItem(key)
+  if (raw === null || raw === undefined || raw === '') return fallback
+  const num = Number(raw)
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : fallback
+}
+
+function saveVolumeToStorage(key, value) {
+  try {
+    storage()?.setItem(key, String(Math.max(0, Math.min(1, value))))
+  } catch {
+    // ignore
+  }
+}
+
+function defaultBrowserVolume() {
+  return isMobileViewport() ? 1 : readSavedVolume(VOLUME_KEY, 0.85)
+}
+
 const playlist = ref([])
 const currentIndex = ref(-1)
 const isPlaying = ref(false)
@@ -53,7 +73,9 @@ const isBuffering = ref(false)
 const currentTime = ref(0)
 const duration = ref(0)
 const volume = ref(
-  isMobileViewport() ? 1 : parseFloat(storage()?.getItem(VOLUME_KEY) || '0.85')
+  storage()?.getItem(OUTPUT_KEY) === 'local'
+    ? readSavedVolume(LOCAL_VOLUME_KEY, 0.85)
+    : defaultBrowserVolume()
 )
 const isMuted = ref(false)
 // Podcast episodes only, for now — music always plays at 1x. Per device,
@@ -389,6 +411,7 @@ function applyLocalState(remote, { forceApply = false } = {}) {
     Date.now() - lastLocalVolumeSentAt > 350
   ) {
     volume.value = remote.volume
+    saveVolumeToStorage(LOCAL_VOLUME_KEY, remote.volume)
   }
   if (typeof remote.is_muted === 'boolean') {
     isMuted.value = remote.is_muted
@@ -465,6 +488,7 @@ async function setOutputTarget(target) {
       audio.pause()
     }
     outputTarget.value = 'local'
+    volume.value = readSavedVolume(LOCAL_VOLUME_KEY, volume.value)
     if (wasPlaying) syncLocalKeepAlive(true)
     try {
       storage()?.setItem(OUTPUT_KEY, 'local')
@@ -484,8 +508,6 @@ async function setOutputTarget(target) {
           shuffle: shuffle.value,
           repeat: repeatMode.value,
           context: ctx,
-          volume: volume.value,
-          muted: isMuted.value,
           playback_rate: playbackRate.value,
           autoplay: wasPlaying,
         })
@@ -501,6 +523,7 @@ async function setOutputTarget(target) {
   const pos = currentTime.value
   const track = currentTrack.value
   outputTarget.value = 'browser'
+  volume.value = defaultBrowserVolume()
   try {
     storage()?.setItem(OUTPUT_KEY, 'browser')
   } catch {
@@ -922,8 +945,6 @@ function startAudio(a, index) {
           shuffle: shuffle.value,
           repeat: repeatMode.value,
           context: context.value,
-          volume: volume.value,
-          muted: isMuted.value,
           playback_rate: playbackRate.value,
           autoplay: true,
         })
@@ -934,6 +955,8 @@ function startAudio(a, index) {
   }
   a.src = playlist.value[index].url
   a.currentTime = 0
+  a.volume = volume.value
+  a.muted = isMuted.value
   // A track change doesn't reliably keep the rate in every browser — a
   // podcast episode played at 1.5x shouldn't drop back to 1x on next.
   a.playbackRate = playbackRate.value
@@ -1158,6 +1181,7 @@ function setVolume(v, { immediate = false } = {}) {
     if (audio) audio.muted = false
   }
   if (isLocalOutput()) {
+    saveVolumeToStorage(LOCAL_VOLUME_KEY, clamped)
     const now = Date.now()
     lastLocalVolumeSentAt = now
     const payload = { volume: volume.value, muted: isMuted.value }
@@ -1177,11 +1201,7 @@ function setVolume(v, { immediate = false } = {}) {
     return
   }
   if (audio) audio.volume = clamped
-  try {
-    storage()?.setItem(VOLUME_KEY, String(clamped))
-  } catch {
-    // ignore
-  }
+  saveVolumeToStorage(VOLUME_KEY, clamped)
 }
 
 function toggleMute() {
