@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest'
 const { search, playList, playerState, findTrack } = vi.hoisted(() => ({
   search: vi.fn(),
   playList: vi.fn(),
-  playerState: { current: null, playing: false },
+  playerState: {
+    current: null,
+    playing: false,
+    outputTarget: 'browser',
+    maxStreamSeconds: 600,
+  },
   findTrack: vi.fn(() => null),
 }))
 
@@ -24,6 +29,16 @@ vi.mock('/src/model/player', () => ({
     isPlaying: {
       get value() {
         return playerState.playing
+      },
+    },
+    outputTarget: {
+      get value() {
+        return playerState.outputTarget
+      },
+    },
+    maxStreamSeconds: {
+      get value() {
+        return playerState.maxStreamSeconds
       },
     },
   }),
@@ -193,11 +208,32 @@ describe('playStream', () => {
   it('refuses tracks over 10 minutes without resolving', async () => {
     playList.mockClear()
     search.mockClear()
+    playerState.outputTarget = 'browser'
+    playerState.maxStreamSeconds = 600
     await expect(
       playStream({ ...SONG, youtube_id: 'dQw4w9WgXcQ', duration: 3600 })
     ).resolves.toBe(false)
     expect(search).not.toHaveBeenCalled()
     expect(playList).not.toHaveBeenCalled()
+  })
+
+  it('allows 1h30m YouTube streams on local ALSA output and when server limit is unlimited', async () => {
+    playList.mockClear()
+    playerState.outputTarget = 'local'
+    playerState.maxStreamSeconds = 600
+    await expect(
+      playStream({ ...SONG, youtube_id: 'dQw4w9WgXcQ', duration: 5400 })
+    ).resolves.toBe(true)
+    expect(playList).toHaveBeenCalledTimes(1)
+
+    playList.mockClear()
+    playerState.outputTarget = 'browser'
+    playerState.maxStreamSeconds = 0
+    await expect(
+      playStream({ ...SONG, youtube_id: 'dQw4w9WgXcQ', duration: 5400 })
+    ).resolves.toBe(true)
+    expect(playList).toHaveBeenCalledTimes(1)
+    playerState.maxStreamSeconds = 600
   })
 })
 

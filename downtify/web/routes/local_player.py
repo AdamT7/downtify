@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -41,17 +43,20 @@ def _require_local_player() -> LocalAudioPlayer:
 def build_local_player() -> LocalAudioPlayer:
     """Create the process-wide :class:`LocalAudioPlayer` bound to ``state``."""
 
-    async def _resolve_stream(video_id: str, duration: float):
+    async def _resolve_stream(video_id: str, duration: float) -> Path | str:
+        del duration
         cache = state.stream_cache
-        if cache is None:
-            raise RuntimeError('Streaming cache is not ready yet')
-        limit = app_state.max_track_duration_seconds()
-        if limit and duration > limit:
-            raise ValueError(stream_mod.too_long_detail(limit))
-        cookies = stream_mod.resolve_cookies_file(state.cookies_store)
-        return await cache.get(
-            video_id, cookies_file=cookies, max_seconds=limit
+        if cache is not None:
+            cached = await asyncio.to_thread(cache.cached_path, video_id)
+            if cached is not None:
+                return cached
+        cookies = await asyncio.to_thread(
+            stream_mod.resolve_cookies_file, state.cookies_store
         )
+        resolved = await asyncio.to_thread(
+            stream_mod.stream_url_for_video, video_id, cookies_file=cookies
+        )
+        return str(resolved['url'])
 
     return LocalAudioPlayer(
         resolve_library=read_library_file,
@@ -87,7 +92,9 @@ def _int_or_none(value: Any) -> int | None:
 def local_player_state_endpoint() -> dict[str, Any]:
     """Current local Linux audio playback state and host capabilities."""
 
-    return _require_local_player().snapshot(include_devices=True)
+    snap = _require_local_player().snapshot(include_devices=True)
+    snap['max_track_duration_seconds'] = app_state.max_track_duration_seconds()
+    return snap
 
 
 @router.get('/api/local-player/devices')

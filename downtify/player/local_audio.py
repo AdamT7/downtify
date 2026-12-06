@@ -398,7 +398,15 @@ def _atempo_filter(rate: float) -> str:
 
 def _is_direct_mp3_source(target: str, is_url: bool) -> bool:
     if is_url:
-        parsed_path = urlparse(target).path.lower()
+        parsed = urlparse(target)
+        host = parsed.netloc.lower()
+        if 'googlevideo.com' in host:
+            return False
+        qs = parse_qs(parsed.query)
+        mimes = [m.lower() for m in qs.get('mime', [])]
+        if any(m and m != 'audio/mpeg' for m in mimes):
+            return False
+        parsed_path = parsed.path.lower()
         for ext in _NON_MP3_EXTS:
             if parsed_path.endswith(ext):
                 return False
@@ -504,9 +512,16 @@ class AplayRunner(BaseRunner):
         device: str,
     ) -> tuple[list[str], list[str]]:
         ff_cmd = [self._ffmpeg_bin, '-hide_banner', '-loglevel', 'error']
-        if start_pos > 0.05 and not is_url:
-            ff_cmd.extend(['-ss', f'{start_pos:.3f}'])
-        elif start_pos > 0.05 and is_url:
+        if is_url:
+            ff_cmd.extend([
+                '-reconnect',
+                '1',
+                '-reconnect_streamed',
+                '1',
+                '-reconnect_delay_max',
+                '5',
+            ])
+        if start_pos > 0.05:
             ff_cmd.extend(['-ss', f'{start_pos:.3f}'])
         ff_cmd.extend(['-i', target, '-vn'])
         atempo = _atempo_filter(rate)
@@ -723,6 +738,15 @@ class Mpg123Runner(BaseRunner):
                 'ffmpeg is required to play non-MP3 audio via mpg123'
             )
         ff_cmd = [self._ffmpeg_bin, '-hide_banner', '-loglevel', 'error']
+        if target.startswith(('http://', 'https://')):
+            ff_cmd.extend([
+                '-reconnect',
+                '1',
+                '-reconnect_streamed',
+                '1',
+                '-reconnect_delay_max',
+                '5',
+            ])
         if start_pos > 0.05:
             ff_cmd.extend(['-ss', f'{start_pos:.3f}'])
         ff_cmd.extend(['-i', target, '-vn'])
@@ -1239,7 +1263,7 @@ class MpvRunner(BaseRunner):
 # ── Player controller ────────────────────────────────────────────────────
 
 LibraryResolver = Callable[[str], Optional[Path]]
-StreamResolver = Callable[[str, float], Awaitable[Path]]
+StreamResolver = Callable[[str, float], Awaitable[Path | str]]
 SettingsProvider = Callable[[], dict[str, Any]]
 BroadcastFn = Callable[[dict[str, Any]], Awaitable[None]]
 RunnerFactory = Callable[
@@ -1508,13 +1532,16 @@ class LocalAudioPlayer:
 
         if track.get('stream') and track.get('video_id'):
             vid = str(track['video_id']).strip()
-            cached = await self._resolve_stream(
+            resolved_stream = await self._resolve_stream(
                 vid, float(track.get('duration') or 0)
             )
-            dur = float(track.get('duration') or 0) or await asyncio.to_thread(
-                _probe_duration, cached
-            )
-            return str(cached), False, dur
+            if isinstance(resolved_stream, Path):
+                dur = float(
+                    track.get('duration') or 0
+                ) or await asyncio.to_thread(_probe_duration, resolved_stream)
+                return str(resolved_stream), False, dur
+            valid = validate_stream_url(str(resolved_stream))
+            return valid, True, float(track.get('duration') or 0)
 
         raw_url = str(track.get('url') or '').strip()
         if raw_url.startswith('/downloads/'):
@@ -1541,13 +1568,18 @@ class LocalAudioPlayer:
             qs = parse_qs(urlparse(raw_url).query)
             vid = (qs.get('video_id') or [''])[0].strip()
             if vid:
-                cached = await self._resolve_stream(
+                resolved_stream = await self._resolve_stream(
                     vid, float(track.get('duration') or 0)
                 )
-                dur = float(
-                    track.get('duration') or 0
-                ) or await asyncio.to_thread(_probe_duration, cached)
-                return str(cached), False, dur
+                if isinstance(resolved_stream, Path):
+                    dur = float(
+                        track.get('duration') or 0
+                    ) or await asyncio.to_thread(
+                        _probe_duration, resolved_stream
+                    )
+                    return str(resolved_stream), False, dur
+                valid = validate_stream_url(str(resolved_stream))
+                return valid, True, float(track.get('duration') or 0)
 
         valid = validate_stream_url(raw_url)
         return valid, True, float(track.get('duration') or 0)

@@ -514,13 +514,19 @@ async def update_settings_endpoint(
             'type': 'music_policy_changed',
             'library_only': library_only.enabled(state.settings),
         })
-    if 'local_audio' in changed and state.local_player is not None:
+    if (
+        'local_audio' in changed or 'max_track_duration_seconds' in changed
+    ) and state.local_player is not None:
         if not state.local_player.config().get('enabled', True):
             await state.local_player.stop()
         else:
+            snap = state.local_player.snapshot(include_devices=True)
+            snap['max_track_duration_seconds'] = (
+                app_state.max_track_duration_seconds()
+            )
             await state.connections.broadcast({
                 'type': 'local_player_state',
-                'state': state.local_player.snapshot(include_devices=True),
+                'state': snap,
             })
     return state.settings
 

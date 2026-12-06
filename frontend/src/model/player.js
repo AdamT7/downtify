@@ -94,6 +94,8 @@ const localAudioActive = ref(false)
 const localAudioAvailable = computed(() =>
   Boolean(localAudioInfo.value.available && localAudioInfo.value.enabled)
 )
+// Server's configured max_track_duration_seconds (0 = unlimited, null = unknown yet).
+const maxStreamSeconds = ref(null)
 
 let audio = null
 let shuffleOrder = []
@@ -157,6 +159,9 @@ function applyLocalState(remote, { forceApply = false } = {}) {
     remote.is_playing ||
     (Array.isArray(remote.playlist) && remote.playlist.length > 0)
   )
+  if (typeof remote.max_track_duration_seconds === 'number') {
+    maxStreamSeconds.value = remote.max_track_duration_seconds
+  }
 
   if (!localAudioAvailable.value && outputTarget.value === 'local') {
     outputTarget.value = 'browser'
@@ -807,9 +812,9 @@ function prefetchNext() {
       if (playlist.value === list && playlist.value[upcoming] === track) {
         playlist.value[upcoming] = { ...track, url }
       }
-      // Warm the server download too, so the file (not just its URL)
-      // already waits when the turn comes.
-      warmServerCache(videoId)
+      // Warm the server download too for browser playback; local ALSA
+      // streams directly on the fly without downloading the full file.
+      if (!isLocalOutput()) warmServerCache(videoId)
     },
     () => {
       // Silent: advancing into it resolves again, with an error then.
@@ -1342,6 +1347,7 @@ export function usePlayer() {
     localAudioAvailable,
     localAudioInfo,
     localAudioActive,
+    maxStreamSeconds,
     setOutputTarget,
     refreshLocalAudio,
     playStreamUrl,

@@ -294,6 +294,13 @@ def test_runner_command_builders():
         'hw:1,0',
         '-',
     ]
+    assert (
+        local_audio._is_direct_mp3_source(
+            'https://rr1---sn-test.googlevideo.com/videoplayback?mime=audio/mp4',
+            is_url=True,
+        )
+        is False
+    )
 
     ap = AplayRunner(
         ffmpeg_bin='/usr/bin/ffmpeg',
@@ -486,6 +493,43 @@ def test_local_audio_player_direct_url_and_stop(monkeypatch, tmp_path):
         assert snap['playlist'] == []
         assert runners[-1].stopped is True
         assert any(e['type'] == 'local_player_state' for e in events)
+
+    asyncio.run(_run())
+
+
+def test_local_audio_streams_long_youtube_on_the_fly(monkeypatch, tmp_path):
+    runners: list[_FakeRunner] = []
+    events: list[dict[str, Any]] = []
+    direct_yt = (
+        'https://rr3---sn-test.googlevideo.com/videoplayback?mime=audio/mp4'
+    )
+    player = _make_test_player(monkeypatch, tmp_path, runners, events)
+
+    async def _resolve_direct(video_id: str, duration: float) -> str:
+        assert video_id == 'dQw4w9WgXcQ'
+        assert duration == 5400.0
+        return direct_yt
+
+    player._resolve_stream = _resolve_direct
+
+    async def _run() -> None:
+        snap = await player.play(
+            playlist=[
+                {
+                    'file': '',
+                    'stream': True,
+                    'video_id': 'dQw4w9WgXcQ',
+                    'title': '90-minute DJ Set',
+                    'artist': 'DJ',
+                    'duration': 5400,
+                }
+            ],
+            index=0,
+        )
+        assert snap['is_playing'] is True
+        assert runners[-1].started_with is not None
+        assert runners[-1].started_with['target'] == direct_yt
+        assert runners[-1].started_with['is_url'] is True
 
     asyncio.run(_run())
 

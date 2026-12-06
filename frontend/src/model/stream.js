@@ -66,14 +66,23 @@ export function streamTrack(song, url, videoId) {
 export async function playStream(song, { context = null } = {}) {
   const key = rowKey(song)
   if (!key) return false
-  // Known-long tracks are refused locally, before any YouTube request.
-  if ((Number(song?.duration) || 0) > MAX_STREAM_SECONDS) return false
+  const player = usePlayer()
+  // Local Linux ALSA playback streams YouTube audio on the fly without
+  // downloading the whole file, so it is not capped by the 10-minute
+  // download/cache limit. Browser playback respects the server setting.
+  if (player.outputTarget?.value !== 'local') {
+    const limit =
+      typeof player.maxStreamSeconds?.value === 'number'
+        ? player.maxStreamSeconds.value
+        : MAX_STREAM_SECONDS
+    if (limit > 0 && (Number(song?.duration) || 0) > limit) return false
+  }
   resolvingKey.value = key
   try {
     const { url, videoId } = await resolveTrackUrl(song)
     // Another song started while this one resolved.
     if (resolvingKey.value !== key) return false
-    usePlayer().playList([streamTrack(song, url, videoId)], { context })
+    player.playList([streamTrack(song, url, videoId)], { context })
     return true
   } catch {
     return false
