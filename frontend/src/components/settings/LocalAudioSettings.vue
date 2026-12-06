@@ -84,6 +84,103 @@
           />
         </div>
       </SettingRow>
+
+      <div class="border-t border-line px-5 pt-4 pb-1">
+        <p class="text-sm font-semibold text-fg">
+          {{ t('localAudio.haTitle') }}
+        </p>
+        <p class="mt-0.5 text-xs text-muted">
+          {{ t('localAudio.haHint') }}
+        </p>
+      </div>
+
+      <SettingRow
+        :label="t('localAudio.haUrl')"
+        :description="t('localAudio.haUrlHint')"
+        stacked
+      >
+        <UiInput
+          v-model="localAudio.ha_url"
+          placeholder="http://homeassistant.local:8123"
+          :aria-label="t('localAudio.haUrl')"
+          mono
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('localAudio.haToken')"
+        :description="t('localAudio.haTokenHint')"
+        stacked
+      >
+        <UiInput
+          v-model="localAudio.ha_token"
+          type="password"
+          autocomplete="off"
+          placeholder="eyJhbGciOi..."
+          :aria-label="t('localAudio.haToken')"
+          mono
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('localAudio.haEntityId')"
+        :description="t('localAudio.haEntityIdHint')"
+        stacked
+      >
+        <UiInput
+          v-model="localAudio.ha_entity_id"
+          placeholder="switch.speakers"
+          :aria-label="t('localAudio.haEntityId')"
+          mono
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('localAudio.haAutoPowerOn')"
+        :description="t('localAudio.haAutoPowerOnHint')"
+      >
+        <UiSwitch
+          v-model="localAudio.ha_auto_power_on"
+          :aria-label="t('localAudio.haAutoPowerOn')"
+        />
+      </SettingRow>
+
+      <div class="flex flex-col gap-2 px-5 py-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <UiButton
+            variant="ghost"
+            size="sm"
+            :loading="haTesting"
+            :disabled="!haFieldsFilled"
+            @click="testHaConnection"
+          >
+            {{ t('localAudio.haTest') }}
+          </UiButton>
+          <UiButton
+            v-if="player.speakerConfigured.value"
+            variant="ghost"
+            size="sm"
+            :loading="player.speakerBusy.value"
+            @click="toggleSpeaker"
+          >
+            {{
+              player.speakerState.value === 'on'
+                ? t('player.speakerPowerOff')
+                : t('player.speakerPowerOn')
+            }}
+          </UiButton>
+          <span
+            v-if="haStatus"
+            class="text-xs font-medium text-accent"
+            role="status"
+          >
+            {{ haStatus }}
+          </span>
+        </div>
+        <p v-if="haError" class="text-sm text-danger" role="alert">
+          {{ haError }}
+        </p>
+      </div>
     </template>
 
     <div
@@ -182,6 +279,9 @@ const testing = ref(false)
 const error = ref('')
 const streamUrl = ref(EXAMPLE_STREAM)
 const detected = ref(null)
+const haTesting = ref(false)
+const haStatus = ref('')
+const haError = ref('')
 
 const localAudio = computed(() => {
   if (!sm.settings.value.local_audio) {
@@ -190,10 +290,22 @@ const localAudio = computed(() => {
       default_output: false,
       backend: 'auto',
       device: 'default',
+      ha_url: '',
+      ha_token: '',
+      ha_entity_id: '',
+      ha_auto_power_on: false,
     }
   }
   return sm.settings.value.local_audio
 })
+
+const haFieldsFilled = computed(() =>
+  Boolean(
+    String(localAudio.value.ha_url || '').trim() &&
+    String(localAudio.value.ha_token || '').trim() &&
+    String(localAudio.value.ha_entity_id || '').trim()
+  )
+)
 
 const caps = computed(() => detected.value || player.localAudioInfo.value)
 
@@ -284,6 +396,45 @@ async function stopServer() {
     })
   } catch (err) {
     error.value = err?.response?.data?.detail || t('toast.actionFailed')
+  }
+}
+
+async function testHaConnection() {
+  haTesting.value = true
+  haStatus.value = ''
+  haError.value = ''
+  try {
+    const res = await API.testSpeakerPower({
+      ha_url: localAudio.value.ha_url,
+      ha_token: localAudio.value.ha_token,
+      ha_entity_id: localAudio.value.ha_entity_id,
+    })
+    const data = res?.data
+    if (data?.ok) {
+      haStatus.value = t('localAudio.haConnected', {
+        name: data.friendly_name || data.entity_id,
+        state: data.state,
+      })
+    } else {
+      haError.value = data?.error || t('toast.actionFailed')
+    }
+  } catch (err) {
+    haError.value = err?.response?.data?.detail || t('toast.actionFailed')
+  } finally {
+    haTesting.value = false
+  }
+}
+
+async function toggleSpeaker() {
+  haError.value = ''
+  const res = await player.toggleSpeakerPower()
+  if (res?.error) {
+    haError.value = res.error
+  } else if (res?.state) {
+    haStatus.value = t('localAudio.haConnected', {
+      name: res.friendly_name || res.entity_id,
+      state: res.state,
+    })
   }
 }
 

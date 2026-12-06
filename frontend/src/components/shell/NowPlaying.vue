@@ -472,6 +472,7 @@
                   </template>
                 </UiMenu>
                 <OutputPicker dark />
+                <SpeakerPowerButton dark />
                 <VolumeControl
                   width="w-32"
                   track-class="bg-white/20"
@@ -526,6 +527,7 @@
                   </template>
                 </UiMenu>
                 <OutputPicker dark align="start" />
+                <SpeakerPowerButton dark />
                 <VolumeControl compact dark />
               </div>
               <div class="flex gap-2">
@@ -574,6 +576,7 @@ import WaveSeekBar from '../player/WaveSeekBar.vue'
 import VolumeControl from '../player/VolumeControl.vue'
 import LikeButton from '../player/LikeButton.vue'
 import OutputPicker from '../player/OutputPicker.vue'
+import SpeakerPowerButton from '../player/SpeakerPowerButton.vue'
 import LyricsPanel from '../player/LyricsPanel.vue'
 import UpNextPanel from '../player/UpNextPanel.vue'
 import TrackDetails from '../player/TrackDetails.vue'

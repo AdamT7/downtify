@@ -1408,6 +1408,8 @@ export default {
     outputBrowser: 'This browser',
     outputServer: 'Server speakers (Linux ALSA)',
     outputServerShort: 'Server',
+    speakerPowerOn: 'Turn speakers on',
+    speakerPowerOff: 'Turn speakers off',
     playingFrom: {
       album: '正在播放专辑',
       playlist: '正在播放播放列表',
@@ -1944,6 +1946,23 @@ export default {
     streamUrlLabel: 'Direct audio stream URL',
     playStream: 'Play stream on server',
     stopServer: 'Stop server playback',
+    haTitle: 'Home Assistant speaker switch',
+    haHint:
+      'Toggle a Home Assistant power switch (for example a Zigbee smart plug) directly from the player bar. The token stays on the server and is never sent to browsers.',
+    haUrl: 'Home Assistant URL',
+    haUrlHint:
+      'Base URL of your Home Assistant instance on the local network (or DOWNTIFY_HA_URL).',
+    haToken: 'Long-Lived Access Token',
+    haTokenHint:
+      'Created in Home Assistant → Profile → Security → Long-Lived Access Tokens (or DOWNTIFY_HA_TOKEN).',
+    haEntityId: 'Switch entity ID',
+    haEntityIdHint:
+      'Home Assistant entity to toggle, e.g. switch.speakers (or DOWNTIFY_HA_ENTITY_ID).',
+    haAutoPowerOn: 'Auto power on when playback starts',
+    haAutoPowerOnHint:
+      'Automatically turn the speakers on whenever local server playback begins.',
+    haTest: 'Test connection',
+    haConnected: 'Connected: {name} ({state})',
   },
   settings: {
     apps: '应用',

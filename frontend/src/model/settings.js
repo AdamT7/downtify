@@ -121,6 +121,10 @@ const settings = ref({
     default_output: false,
     backend: 'auto',
     device: 'default',
+    ha_url: '',
+    ha_token: '',
+    ha_entity_id: '',
+    ha_auto_power_on: false,
   },
 })
 

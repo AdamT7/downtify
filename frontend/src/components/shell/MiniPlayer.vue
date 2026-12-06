@@ -159,8 +159,9 @@
           >
             <AppIcon name="check" :size="18" />
           </span>
-          <!-- Phones have no utility section: compact volume, close and the
-             More menu end this row there. -->
+          <!-- Phones have no utility section: speaker power, compact volume,
+             close and the More menu end this row there. -->
+          <SpeakerPowerButton v-if="isPhone" />
           <VolumeControl v-if="isPhone" compact />
           <UiIconButton
             v-if="isPhone && fits('close')"
@@ -227,6 +228,7 @@
             @click="nowPlaying.open('queue')"
           />
           <OutputPicker v-if="fits('output')" />
+          <SpeakerPowerButton />
           <!-- Always here: a slider while there's room for one, else a
              button that opens it. -->
           <VolumeControl
@@ -302,6 +304,7 @@ import UiIconButton from '../ui/UiIconButton.vue'
 import UiMenu from '../ui/UiMenu.vue'
 import LikeButton from '../player/LikeButton.vue'
 import OutputPicker from '../player/OutputPicker.vue'
+import SpeakerPowerButton from '../player/SpeakerPowerButton.vue'
 import SeekBar from '../player/SeekBar.vue'
 import { useSmoothTime } from '../player/useSmoothTime'
 import VolumeControl from '../player/VolumeControl.vue'

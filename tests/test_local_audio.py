@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from downtify.core import paths
-from downtify.player import local_audio
+from downtify.player import ha_speaker, local_audio
 from downtify.player.local_audio import (
     AplayRunner,
     BaseRunner,
@@ -232,17 +232,29 @@ def test_effective_local_audio_settings_env_overrides(monkeypatch):
         'default_output': False,
         'backend': 'aplay',
         'device': 'default',
+        'ha_url': '',
+        'ha_token': '',
+        'ha_entity_id': '',
+        'ha_auto_power_on': False,
     }
     monkeypatch.setenv('DOWNTIFY_LOCAL_AUDIO', 'true')
     monkeypatch.setenv('DOWNTIFY_LOCAL_AUDIO_DEFAULT', '1')
     monkeypatch.setenv('DOWNTIFY_LOCAL_AUDIO_BACKEND', 'mpg123')
     monkeypatch.setenv('DOWNTIFY_LOCAL_AUDIO_DEVICE', 'plughw:1,0')
+    monkeypatch.setenv('DOWNTIFY_HA_URL', 'http://192.168.1.50:8123')
+    monkeypatch.setenv('DOWNTIFY_HA_TOKEN', 'tok')
+    monkeypatch.setenv('DOWNTIFY_HA_ENTITY_ID', 'switch.speakers')
+    monkeypatch.setenv('DOWNTIFY_HA_AUTO_POWER_ON', 'true')
     eff = effective_local_audio_settings({'local_audio': base})
     assert eff == {
         'enabled': True,
         'default_output': True,
         'backend': 'mpg123',
         'device': 'plughw:1,0',
+        'ha_url': 'http://192.168.1.50:8123',
+        'ha_token': 'tok',
+        'ha_entity_id': 'switch.speakers',
+        'ha_auto_power_on': True,
     }
 
 
@@ -622,3 +634,253 @@ def test_local_player_http_routes(monkeypatch, tmp_path):
             '/api/local-player/volume', json={'volume': 0.5, 'muted': False}
         ).json()['volume'] == pytest.approx(0.5)
         assert client.post('/api/local-player/stop').json()['playlist'] == []
+
+
+# ── Home Assistant speaker power switch ──────────────────────────────────
+
+
+class _FakeHttpResponse:
+    def __init__(
+        self, status_code: int, payload: Any = None, *, bad_json: bool = False
+    ) -> None:
+        self.status_code = status_code
+        self.ok = 200 <= status_code < 300
+        self._payload = payload
+        self._bad_json = bad_json
+
+    def json(self) -> Any:
+        if self._bad_json:
+            raise ValueError('bad json')
+        return self._payload
+
+
+def test_ha_speaker_sanitizers_and_rest_calls(monkeypatch):
+    assert (
+        ha_speaker.sanitize_ha_url('http://192.168.1.50:8123/')
+        == 'http://192.168.1.50:8123'
+    )
+    assert not ha_speaker.sanitize_ha_url('ftp://192.168.1.50')
+    assert not ha_speaker.sanitize_ha_url('http://bad\nurl')
+    assert (
+        ha_speaker.sanitize_ha_entity_id(' Switch.Living_Room_Speakers ')
+        == 'switch.living_room_speakers'
+    )
+    assert not ha_speaker.sanitize_ha_entity_id('switch/bad')
+    assert ha_speaker.sanitize_ha_token('  tok123  ') == 'tok123'
+    assert not ha_speaker.sanitize_ha_token('tok\n123')
+
+    cfg = {
+        'ha_url': 'http://192.168.1.50:8123/',
+        'ha_token': 'secret-ha-token',
+        'ha_entity_id': 'switch.speakers',
+    }
+    assert ha_speaker.ha_configured(cfg) is True
+    assert ha_speaker.ha_configured({'ha_url': cfg['ha_url']}) is False
+
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def fake_get(url, *, headers, timeout):
+        calls.append(('GET', url, {'headers': headers, 'timeout': timeout}))
+        return _FakeHttpResponse(
+            200,
+            {
+                'entity_id': 'switch.speakers',
+                'state': 'off',
+                'attributes': {'friendly_name': 'Desk Speakers'},
+            },
+        )
+
+    def fake_post(url, *, headers, json, timeout):
+        calls.append((
+            'POST',
+            url,
+            {'headers': headers, 'json': json, 'timeout': timeout},
+        ))
+        return _FakeHttpResponse(
+            200,
+            [
+                {
+                    'entity_id': 'switch.speakers',
+                    'state': 'on',
+                    'attributes': {'friendly_name': 'Desk Speakers'},
+                }
+            ],
+        )
+
+    monkeypatch.setattr(ha_speaker.requests, 'get', fake_get)
+    monkeypatch.setattr(ha_speaker.requests, 'post', fake_post)
+
+    st = ha_speaker.get_speaker_state(cfg)
+    assert st == {
+        'configured': True,
+        'state': 'off',
+        'entity_id': 'switch.speakers',
+        'friendly_name': 'Desk Speakers',
+        'error': '',
+    }
+    assert calls[0][0] == 'GET'
+    assert calls[0][1] == 'http://192.168.1.50:8123/api/states/switch.speakers'
+    assert calls[0][2]['headers']['Authorization'] == 'Bearer secret-ha-token'
+
+    res = ha_speaker.set_speaker_state(cfg, 'toggle')
+    assert res['state'] == 'on'
+    assert res['friendly_name'] == 'Desk Speakers'
+    assert not res['error']
+    assert calls[1][0] == 'POST'
+    assert (
+        calls[1][1]
+        == 'http://192.168.1.50:8123/api/services/homeassistant/toggle'
+    )
+    assert calls[1][2]['json'] == {'entity_id': 'switch.speakers'}
+
+    test_res = ha_speaker.test_ha_connection(cfg)
+    assert test_res['ok'] is True
+    assert test_res['state'] == 'off'
+
+    with pytest.raises(ValueError, match='action must be'):
+        ha_speaker.set_speaker_state(cfg, 'reboot')
+
+    monkeypatch.setattr(
+        ha_speaker.requests,
+        'get',
+        lambda *a, **kw: _FakeHttpResponse(401),
+    )
+    unauth = ha_speaker.get_speaker_state(cfg)
+    assert '401' in unauth['error']
+
+
+def test_ha_speaker_auto_power_on_on_playback_start(monkeypatch, tmp_path):
+    song = tmp_path / 'track.mp3'
+    song.write_bytes(b'fake-mp3')
+    runners: list[_FakeRunner] = []
+    events: list[dict[str, Any]] = []
+    power_calls: list[str] = []
+
+    def fake_set(cfg: dict[str, Any], action: str) -> dict[str, Any]:
+        del cfg
+        power_calls.append(action)
+        return {
+            'configured': True,
+            'state': 'on',
+            'entity_id': 'switch.speakers',
+            'friendly_name': 'Desk Speakers',
+            'error': '',
+        }
+
+    monkeypatch.setattr(local_audio, 'set_speaker_state', fake_set)
+    player = _make_test_player(monkeypatch, tmp_path, runners, events)
+    player._get_settings = lambda: {
+        'local_audio': {
+            'enabled': True,
+            'default_output': False,
+            'backend': 'mpg123',
+            'device': 'default',
+            'ha_url': 'http://192.168.1.50:8123',
+            'ha_token': 'secret-token',
+            'ha_entity_id': 'switch.speakers',
+            'ha_auto_power_on': True,
+        }
+    }
+
+    async def _run() -> None:
+        snap = await player.play(
+            playlist=[{'file': 'track.mp3', 'title': 'T', 'artist': 'A'}],
+            index=0,
+        )
+        assert snap['speaker_configured'] is True
+        assert 'ha_token' not in snap
+        await asyncio.sleep(0.05)
+        assert power_calls == ['on']
+        assert any(
+            e.get('type') == 'local_player_speaker'
+            and e['speaker']['state'] == 'on'
+            for e in events
+        )
+
+    asyncio.run(_run())
+
+
+def test_ha_speaker_http_routes_and_token_privacy(monkeypatch, tmp_path):
+    dist_dir = tmp_path / 'dist'
+    dist_dir.mkdir()
+    (dist_dir / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+    secret_token = 'super-secret-ha-llat-token'
+    monkeypatch.setenv('DOWNTIFY_DISABLE_AUTH', 'true')
+    monkeypatch.setenv('DOWNTIFY_HA_URL', 'http://192.168.1.50:8123')
+    monkeypatch.setenv('DOWNTIFY_HA_TOKEN', secret_token)
+    monkeypatch.setenv('DOWNTIFY_HA_ENTITY_ID', 'switch.speakers')
+    monkeypatch.setattr(paths, 'DOWNLOAD_DIR', tmp_path / 'downloads')
+    monkeypatch.setattr(paths, 'DATABASE_DIR', tmp_path / 'data')
+    monkeypatch.setattr(paths, 'WEB_GUI_LOCATION', str(dist_dir))
+
+    speaker_power = {'state': 'off'}
+
+    def fake_get(cfg):
+        assert cfg['ha_token'] == secret_token
+        return {
+            'configured': True,
+            'state': speaker_power['state'],
+            'entity_id': cfg['ha_entity_id'],
+            'friendly_name': 'Studio Monitors',
+            'error': '',
+        }
+
+    def fake_set(cfg, action):
+        assert cfg['ha_token'] == secret_token
+        if action == 'toggle':
+            speaker_power['state'] = (
+                'on' if speaker_power['state'] == 'off' else 'off'
+            )
+        else:
+            speaker_power['state'] = action
+        return {
+            'configured': True,
+            'state': speaker_power['state'],
+            'entity_id': cfg['ha_entity_id'],
+            'friendly_name': 'Studio Monitors',
+            'error': '',
+        }
+
+    monkeypatch.setattr(ha_speaker, 'get_speaker_state', fake_get)
+    monkeypatch.setattr(ha_speaker, 'set_speaker_state', fake_set)
+
+    app = build_app()
+    with TestClient(app) as client:
+        st_res = client.get('/api/local-player/state')
+        assert st_res.status_code == 200
+        assert st_res.json()['speaker_configured'] is True
+        assert secret_token not in st_res.text
+
+        dev_res = client.get('/api/local-player/devices')
+        assert dev_res.status_code == 200
+        assert secret_token not in dev_res.text
+
+        get_res = client.get('/api/local-player/speaker')
+        assert get_res.status_code == 200
+        assert get_res.json()['state'] == 'off'
+        assert secret_token not in get_res.text
+
+        toggle_res = client.post(
+            '/api/local-player/speaker', json={'action': 'toggle'}
+        )
+        assert toggle_res.status_code == 200
+        assert toggle_res.json()['state'] == 'on'
+        assert secret_token not in toggle_res.text
+
+        bad_res = client.post(
+            '/api/local-player/speaker', json={'action': 'invalid'}
+        )
+        assert bad_res.status_code == 400
+
+        test_res = client.post(
+            '/api/local-player/speaker/test',
+            json={
+                'ha_url': 'http://192.168.1.50:8123',
+                'ha_token': secret_token,
+                'ha_entity_id': 'switch.speakers',
+            },
+        )
+        assert test_res.status_code == 200
+        assert test_res.json()['ok'] is True
+        assert test_res.json()['friendly_name'] == 'Studio Monitors'
+        assert secret_token not in test_res.text

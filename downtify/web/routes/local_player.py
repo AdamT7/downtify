@@ -21,9 +21,11 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from downtify.player import ha_speaker
 from downtify.player import stream as stream_mod
 from downtify.player.local_audio import (
     LocalAudioPlayer,
+    effective_local_audio_settings,
     validate_stream_url,
 )
 from downtify.services import state as app_state
@@ -286,3 +288,53 @@ async def local_player_queue_endpoint(request: Request) -> dict[str, Any]:
     return await _require_local_player().update_queue(
         playlist, current_index=idx, context=context
     )
+
+
+@router.get('/api/local-player/speaker')
+async def local_player_speaker_state_endpoint() -> dict[str, Any]:
+    """Current power state of the Home Assistant speaker switch."""
+
+    cfg = effective_local_audio_settings(state.settings)
+    return await asyncio.to_thread(ha_speaker.get_speaker_state, cfg)
+
+
+@router.post('/api/local-player/speaker')
+async def local_player_speaker_action_endpoint(
+    request: Request,
+) -> dict[str, Any]:
+    """Turn ``on``, turn ``off``, or ``toggle`` the Home Assistant speaker."""
+
+    payload = await deps.json_object(request)
+    action = str(payload.get('action') or 'toggle').strip().lower()
+    if action not in ha_speaker.VALID_SPEAKER_ACTIONS:
+        raise HTTPException(
+            status_code=400, detail=f'Unsupported speaker action: {action!r}'
+        )
+    cfg = effective_local_audio_settings(state.settings)
+    try:
+        result = await asyncio.to_thread(
+            ha_speaker.set_speaker_state, cfg, action
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await state.connections.broadcast({
+        'type': 'local_player_speaker',
+        'speaker': result,
+    })
+    return result
+
+
+@router.post('/api/local-player/speaker/test')
+async def local_player_speaker_test_endpoint(
+    request: Request,
+) -> dict[str, Any]:
+    """Test Home Assistant speaker credentials from the Settings form."""
+
+    payload = await deps.json_object(request)
+    saved = effective_local_audio_settings(state.settings)
+    cfg = {
+        'ha_url': payload.get('ha_url', saved['ha_url']),
+        'ha_token': payload.get('ha_token', saved['ha_token']),
+        'ha_entity_id': payload.get('ha_entity_id', saved['ha_entity_id']),
+    }
+    return await asyncio.to_thread(ha_speaker.test_ha_connection, cfg)

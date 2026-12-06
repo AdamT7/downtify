@@ -1114,10 +1114,11 @@ RULES: list[tuple[frozenset[str], re.Pattern[str], str]] = [
         (_READ, r'^/api/music-video(/file)?$', CLIENT),
         (_m('POST'), r'^/api/stream/prefetch$', CLIENT),
         # Local Linux (ALSA) server-side playback (downtify/web/routes/local_player.py).
-        (_READ, r'^/api/local-player/(state|devices)$', CLIENT),
+        (_m('POST'), r'^/api/local-player/speaker/test$', ADMIN),
+        (_READ, r'^/api/local-player/(state|devices|speaker)$', CLIENT),
         (
             _m('POST'),
-            r'^/api/local-player/(play|play-url|pause|resume|stop|next|prev|seek|volume|rate|mode)$',
+            r'^/api/local-player/(play|play-url|pause|resume|stop|next|prev|seek|volume|rate|mode|speaker)$',
             CLIENT,
         ),
         (_m('PUT'), r'^/api/local-player/queue$', CLIENT),

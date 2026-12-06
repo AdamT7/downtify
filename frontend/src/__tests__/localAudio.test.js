@@ -197,4 +197,93 @@ describe('player local Linux audio output integration', () => {
       cover: '',
     })
   })
+
+  it('tracks Home Assistant speaker power state and syncs over WebSocket', async () => {
+    const wsHandlers = []
+    const getSpeakerPower = vi.fn().mockResolvedValue({
+      data: {
+        configured: true,
+        state: 'off',
+        entity_id: 'switch.speakers',
+        friendly_name: 'Desk Speakers',
+        error: '',
+      },
+    })
+    const setSpeakerPower = vi.fn().mockResolvedValue({
+      data: {
+        configured: true,
+        state: 'on',
+        entity_id: 'switch.speakers',
+        friendly_name: 'Desk Speakers',
+        error: '',
+      },
+    })
+
+    vi.stubGlobal(
+      'Audio',
+      class {
+        addEventListener() {}
+        pause() {}
+        play() {
+          return Promise.resolve()
+        }
+        removeAttribute() {}
+        load() {}
+      }
+    )
+
+    vi.doMock('/src/model/api', () => ({
+      default: {
+        onMessage: (fn) => {
+          wsHandlers.push(fn)
+          return () => {}
+        },
+        getLocalPlayerState: vi.fn().mockResolvedValue({
+          data: {
+            available: true,
+            enabled: true,
+            default_output: false,
+            speaker_configured: true,
+            backend: 'aplay',
+            device: 'default',
+            devices: [],
+            is_playing: false,
+            playlist: [],
+            current_index: -1,
+          },
+        }),
+        getSpeakerPower,
+        setSpeakerPower,
+      },
+    }))
+
+    const { usePlayer } = await import('../model/player.js')
+    const player = usePlayer()
+
+    await player.refreshLocalAudio()
+    await Promise.resolve()
+    expect(player.speakerConfigured.value).toBe(true)
+    expect(getSpeakerPower).toHaveBeenCalled()
+    expect(player.speakerState.value).toBe('off')
+    expect(player.speakerName.value).toBe('Desk Speakers')
+
+    await player.toggleSpeakerPower()
+    expect(setSpeakerPower).toHaveBeenCalledWith('toggle')
+    expect(player.speakerState.value).toBe('on')
+
+    // Another client toggles the speaker off over WebSocket
+    wsHandlers.forEach((fn) =>
+      fn({
+        type: 'local_player_speaker',
+        speaker: {
+          configured: true,
+          state: 'off',
+          entity_id: 'switch.speakers',
+          friendly_name: 'Desk Speakers',
+          error: '',
+        },
+      })
+    )
+    expect(player.speakerState.value).toBe('off')
+  })
 })

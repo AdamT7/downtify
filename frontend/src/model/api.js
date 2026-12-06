@@ -287,6 +287,18 @@ function localPlayerQueue(payload) {
   return API.put('/api/local-player/queue', payload)
 }
 
+function getSpeakerPower() {
+  return API.get('/api/local-player/speaker', { quiet: true })
+}
+
+function setSpeakerPower(action = 'toggle') {
+  return API.post('/api/local-player/speaker', { action })
+}
+
+function testSpeakerPower(payload) {
+  return API.post('/api/local-player/speaker/test', payload)
+}
+
 // ── Artist photo & banner ───────────────────────────────────────────
 function getArtistArt(name) {
   return API.get('/api/artists/art', { params: { name } })
@@ -1604,6 +1616,9 @@ export default {
   localPlayerRate,
   localPlayerMode,
   localPlayerQueue,
+  getSpeakerPower,
+  setSpeakerPower,
+  testSpeakerPower,
   getArtistArt,
   getArtistArtBulk,
   searchArtistArt,

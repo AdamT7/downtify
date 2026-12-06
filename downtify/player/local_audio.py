@@ -42,6 +42,14 @@ from urllib.parse import parse_qs, unquote, urlparse
 from loguru import logger
 from mutagen import File as _mutagen_file
 
+from downtify.player.ha_speaker import (
+    ha_configured,
+    sanitize_ha_entity_id,
+    sanitize_ha_token,
+    sanitize_ha_url,
+    set_speaker_state,
+)
+
 VALID_BACKENDS = ('auto', 'mpg123', 'aplay', 'mpv')
 DEFAULT_DEVICE = 'default'
 PCM_SAMPLE_RATE = 44100
@@ -76,6 +84,10 @@ DEFAULT_LOCAL_AUDIO_SETTINGS: dict[str, Any] = {
     'default_output': False,
     'backend': 'auto',
     'device': DEFAULT_DEVICE,
+    'ha_url': '',
+    'ha_token': '',
+    'ha_entity_id': '',
+    'ha_auto_power_on': False,
 }
 
 
@@ -124,6 +136,14 @@ def normalize_local_audio_settings(raw: Any) -> dict[str, Any]:
         ),
         'backend': sanitize_backend(src.get('backend', 'auto')),
         'device': sanitize_device(src.get('device', DEFAULT_DEVICE)),
+        'ha_url': sanitize_ha_url(src.get('ha_url', '')),
+        'ha_token': sanitize_ha_token(src.get('ha_token', '')),
+        'ha_entity_id': sanitize_ha_entity_id(src.get('ha_entity_id', '')),
+        'ha_auto_power_on': (
+            bool(src['ha_auto_power_on'])
+            if 'ha_auto_power_on' in src
+            else DEFAULT_LOCAL_AUDIO_SETTINGS['ha_auto_power_on']
+        ),
     }
 
 
@@ -146,6 +166,18 @@ def effective_local_audio_settings(
     env_device = os.getenv('DOWNTIFY_LOCAL_AUDIO_DEVICE', '').strip()
     if env_device:
         cfg['device'] = sanitize_device(env_device)
+    env_ha_url = os.getenv('DOWNTIFY_HA_URL', '').strip()
+    if env_ha_url:
+        cfg['ha_url'] = sanitize_ha_url(env_ha_url)
+    env_ha_token = os.getenv('DOWNTIFY_HA_TOKEN', '').strip()
+    if env_ha_token:
+        cfg['ha_token'] = sanitize_ha_token(env_ha_token)
+    env_ha_entity = os.getenv('DOWNTIFY_HA_ENTITY_ID', '').strip()
+    if env_ha_entity:
+        cfg['ha_entity_id'] = sanitize_ha_entity_id(env_ha_entity)
+    env_ha_auto = _env_bool('DOWNTIFY_HA_AUTO_POWER_ON')
+    if env_ha_auto is not None:
+        cfg['ha_auto_power_on'] = env_ha_auto
     return cfg
 
 
@@ -1424,6 +1456,7 @@ class LocalAudioPlayer:
         info['default_output'] = cfg['default_output']
         info['configured_backend'] = cfg['backend']
         info['device'] = cfg['device']
+        info['speaker_configured'] = ha_configured(cfg)
         return info
 
     def snapshot(self, *, include_devices: bool = False) -> dict[str, Any]:
@@ -1433,6 +1466,7 @@ class LocalAudioPlayer:
             'available': caps['available'],
             'enabled': cfg['enabled'],
             'default_output': cfg['default_output'],
+            'speaker_configured': ha_configured(cfg),
             'platform': caps['platform'],
             'has_snd_device': caps['has_snd_device'],
             'backends': caps['backends'],
@@ -1653,6 +1687,31 @@ class LocalAudioPlayer:
             cfg['device'],
             target if not is_url else urlparse(target).netloc,
         )
+        if cfg.get('ha_auto_power_on') and ha_configured(cfg):
+            self._schedule(self._auto_power_on_speaker(cfg))
+
+    async def _auto_power_on_speaker(self, cfg: dict[str, Any]) -> None:
+        try:
+            result = await asyncio.to_thread(set_speaker_state, cfg, 'on')
+        except Exception:
+            logger.opt(exception=True).debug(
+                'Home Assistant speaker auto power-on failed'
+            )
+            return
+        if result.get('error'):
+            logger.debug(
+                'Home Assistant speaker auto power-on: {}', result['error']
+            )
+        if self._broadcast is not None:
+            try:
+                await self._broadcast({
+                    'type': 'local_player_speaker',
+                    'speaker': result,
+                })
+            except Exception:
+                logger.opt(exception=True).debug(
+                    'Speaker state broadcast failed'
+                )
 
     async def _handle_progress(
         self, gen: int, pos: float, dur: Optional[float]

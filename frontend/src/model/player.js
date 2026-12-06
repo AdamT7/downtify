@@ -94,6 +94,12 @@ const localAudioActive = ref(false)
 const localAudioAvailable = computed(() =>
   Boolean(localAudioInfo.value.available && localAudioInfo.value.enabled)
 )
+// Home Assistant speaker power switch state (via /api/local-player/speaker).
+const speakerConfigured = ref(false)
+const speakerState = ref('unknown') // 'on' | 'off' | 'unavailable' | 'unknown'
+const speakerName = ref('')
+const speakerError = ref('')
+const speakerBusy = ref(false)
 // Server's configured max_track_duration_seconds (0 = unlimited, null = unknown yet).
 const maxStreamSeconds = ref(null)
 
@@ -262,6 +268,62 @@ function serializeTrackForServer(track) {
   }
 }
 
+function applySpeakerState(data) {
+  if (!data || typeof data !== 'object') return
+  if (typeof data.configured === 'boolean') {
+    speakerConfigured.value = data.configured
+  }
+  if (!speakerConfigured.value) {
+    speakerState.value = 'unknown'
+    speakerName.value = ''
+    speakerError.value = ''
+    return
+  }
+  if (typeof data.state === 'string' && data.state) {
+    speakerState.value = data.state
+  }
+  if (typeof data.friendly_name === 'string') {
+    speakerName.value = data.friendly_name
+  }
+  speakerError.value = data.error ? String(data.error) : ''
+}
+
+async function refreshSpeakerPower() {
+  if (typeof API?.getSpeakerPower !== 'function') return null
+  try {
+    const res = await API.getSpeakerPower()
+    const data = res?.data
+    if (data) applySpeakerState(data)
+    return data || null
+  } catch {
+    return null
+  }
+}
+
+async function toggleSpeakerPower(action = 'toggle') {
+  if (
+    !speakerConfigured.value ||
+    speakerBusy.value ||
+    typeof API?.setSpeakerPower !== 'function'
+  ) {
+    return null
+  }
+  speakerBusy.value = true
+  try {
+    const res = await API.setSpeakerPower(action)
+    const data = res?.data
+    if (data) applySpeakerState(data)
+    return data || null
+  } catch (err) {
+    const detail = err?.response?.data?.detail
+    speakerError.value =
+      typeof detail === 'string' && detail.trim() ? detail : 'unavailable'
+    return null
+  } finally {
+    speakerBusy.value = false
+  }
+}
+
 function applyLocalState(remote, { forceApply = false } = {}) {
   if (!remote || typeof remote !== 'object') return
   localAudioInfo.value = {
@@ -286,6 +348,17 @@ function applyLocalState(remote, { forceApply = false } = {}) {
     remote.is_playing ||
     (Array.isArray(remote.playlist) && remote.playlist.length > 0)
   )
+  if (typeof remote.speaker_configured === 'boolean') {
+    const wasConfigured = speakerConfigured.value
+    speakerConfigured.value = remote.speaker_configured
+    if (!remote.speaker_configured) {
+      speakerState.value = 'unknown'
+      speakerName.value = ''
+      speakerError.value = ''
+    } else if (!wasConfigured || speakerState.value === 'unknown') {
+      void refreshSpeakerPower()
+    }
+  }
   if (typeof remote.max_track_duration_seconds === 'number') {
     maxStreamSeconds.value = remote.max_track_duration_seconds
   }
@@ -1496,8 +1569,9 @@ if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
   })
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && isLocalOutput()) {
-        void refreshLocalAudio({ apply: true })
+      if (!document.hidden) {
+        if (isLocalOutput()) void refreshLocalAudio({ apply: true })
+        if (speakerConfigured.value) void refreshSpeakerPower()
       }
     })
   }
@@ -1517,6 +1591,8 @@ if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
     API.onMessage((msg) => {
       if (msg?.type === 'local_player_state') {
         applyLocalState(msg.state)
+      } else if (msg?.type === 'local_player_speaker') {
+        applySpeakerState(msg.speaker)
       }
     })
   }
@@ -1560,9 +1636,16 @@ export function usePlayer() {
     localAudioAvailable,
     localAudioInfo,
     localAudioActive,
+    speakerConfigured,
+    speakerState,
+    speakerName,
+    speakerError,
+    speakerBusy,
     maxStreamSeconds,
     setOutputTarget,
     refreshLocalAudio,
+    refreshSpeakerPower,
+    toggleSpeakerPower,
     playStreamUrl,
     setPlaylist,
     resumeQueue,
