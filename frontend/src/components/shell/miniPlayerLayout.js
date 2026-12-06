@@ -1,10 +1,11 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
-const defaultLayout = [0.3, 0.4, 0.3]
-// The utility section's floor holds its clock, three buttons, the volume
-// and the close button without clipping any of them (issue #552).
-const minimums = [156, 288, 340]
+const defaultLayout = [0.3, 0.18, 0.52]
+// The utility section's floor holds its clock, lyrics, queue, output picker,
+// speaker power, volume slider + %, expand and close without crowding or
+// overlapping (issue #552). Transport only holds prev / play / next / repeat.
+const minimums = [156, 176, 464]
 const gutter = 16
 const utilityWidth = 72
 const fixedWidth =
@@ -43,8 +44,9 @@ export function useMiniPlayerLayout(bar, visible, preference) {
 
   function sectionStyle(index) {
     if (!wide.value) return undefined
-    const rate = index === 1 ? 10 : 6
-    const growth = Math.min(12, (widths.value[index] - minimums[index]) / rate)
+    const rate = index === 2 ? 16 : index === 1 ? 10 : 6
+    const cap = index === 2 ? 8 : 12
+    const growth = Math.min(cap, (widths.value[index] - minimums[index]) / rate)
     return { '--control-growth': `${Math.max(0, growth)}px` }
   }
 

@@ -24,11 +24,11 @@ export const CONTROL_PRIORITY = [
 // The width planned against is the bar's content box (its padding and
 // border already taken off by the ResizeObserver).
 const DESKTOP = {
-  // The gaps between the three sections, the track info at its narrowest
-  // and previous / play / next with their gaps.
-  base: 40 + 200 + 148,
+  // The gaps between the three sections, the track info at its narrowest,
+  // previous / play / next with their gaps, and optional speaker power button.
+  base: 40 + 200 + 148 + 36,
   more: 36,
-  volume: { inline: 124, compact: 36 },
+  volume: { inline: 160, compact: 36 },
   costs: {
     clock: 112,
     repeat: 52,

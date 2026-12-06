@@ -1,5 +1,9 @@
 <template>
-  <div v-if="!compact" class="flex items-center gap-2" @wheel.prevent="onWheel">
+  <div
+    v-if="!compact"
+    class="flex min-w-0 items-center gap-2"
+    @wheel.prevent="onWheel"
+  >
     <UiIconButton
       :icon="icon"
       :label="player.isMuted.value ? t('player.unmute') : t('player.mute')"

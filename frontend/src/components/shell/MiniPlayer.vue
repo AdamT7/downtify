@@ -91,20 +91,6 @@
           :style="sectionStyle(1)"
         >
           <UiIconButton
-            v-if="fits('similar')"
-            icon="wand"
-            :label="t('similar.findSimilar')"
-            @click="goSimilar"
-          />
-          <UiIconButton
-            v-if="fits('shuffle')"
-            icon="shuffle"
-            :label="t('player.shuffle')"
-            :active="player.shuffle.value"
-            toggle
-            @click="player.toggleShuffle()"
-          />
-          <UiIconButton
             icon="prev"
             :label="t('player.previous')"
             @click="player.prev()"
@@ -140,25 +126,6 @@
             toggle
             @click="player.cycleRepeat()"
           />
-          <UiIconButton
-            v-if="showMiniDownload && fits('library')"
-            :icon="downloadBusy ? 'refresh' : 'download'"
-            :label="t('actions.downloadItem', { name: trackTitle })"
-            :disabled="downloadBusy"
-            :class="downloadBusy ? '[&_svg]:animate-spin' : ''"
-            @click="downloadCurrent"
-          />
-          <!-- Downloaded tracks show a static check in the download
-             button's slot: it does nothing, deleting happens from the
-             library rows. -->
-          <span
-            v-if="showDownloadedCheck && fits('library')"
-            class="downloaded-check inline-flex size-10 shrink-0 items-center justify-center text-accent"
-            :title="t('search.inLibrary')"
-            aria-hidden="true"
-          >
-            <AppIcon name="check" :size="18" />
-          </span>
           <!-- Phones have no utility section: speaker power, compact volume,
              close and the More menu end this row there. -->
           <SpeakerPowerButton v-if="isPhone" />
@@ -234,13 +201,14 @@
           <VolumeControl
             class="player-volume min-w-0"
             :compact="plan.volume === 'compact'"
-            :width="wide ? 'min-w-8 flex-1' : 'w-28 min-w-8'"
+            :width="wide ? 'min-w-12 flex-1' : 'w-24 min-w-10'"
           />
           <UiIconButton
             v-if="fits('nowPlaying')"
             icon="expand"
             :label="t('player.openNowPlaying')"
             size="sm"
+            class="shrink-0"
             @click="nowPlaying.open()"
           />
           <!-- Stops playback and forgets the queue, so the bar stays closed
@@ -250,6 +218,7 @@
             icon="x"
             :label="t('common.close')"
             size="sm"
+            class="shrink-0"
             @click="player.stop()"
           />
           <!-- What the bar had no room for (issue #552). -->
@@ -295,7 +264,6 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
-import { useRouter } from 'vue-router'
 import AppIcon from '../ui/AppIcon.vue'
 import CoverArt from '../ui/CoverArt.vue'
 import EqBars from '../ui/EqBars.vue'
@@ -312,11 +280,9 @@ import PlayerDivider from './PlayerDivider.vue'
 import { useMiniPlayerLayout } from './miniPlayerLayout'
 import { CONTROL_PRIORITY, planControls } from './playerControls'
 import { usePlayer } from '/src/model/player'
-import { useDownloadManager, useProgressTracker } from '/src/model/download'
-import { useLibrary } from '/src/model/library'
 import { useLikes } from '/src/model/likes'
 import { usePlayerPrefs } from '/src/model/playerPrefs'
-import { useNowPlaying, useUi } from '/src/model/ui'
+import { useNowPlaying } from '/src/model/ui'
 import { formatDuration, widestClock } from '/src/lib/format'
 import { useI18n } from '/src/i18n'
 
@@ -324,11 +290,6 @@ const player = usePlayer()
 const { showLyrics, miniPlayerLayout } = usePlayerPrefs()
 const nowPlaying = useNowPlaying()
 const { t } = useI18n()
-const router = useRouter()
-const library = useLibrary()
-const dm = useDownloadManager()
-const tracker = useProgressTracker()
-const ui = useUi()
 const scrub = ref(null)
 
 const track = computed(() => player.currentTrack.value)
@@ -358,82 +319,6 @@ async function toggleLayout(event) {
     bar.value?.querySelector('[role="separator"]')?.focus()
   }
 }
-
-const trackArtist = computed(
-  () =>
-    (track.value?.artists || [])[0] ||
-    track.value?.artist ||
-    t('common.unknownArtist')
-)
-const trackTitle = computed(() => track.value?.name || track.value?.title || '')
-
-const canSimilar = computed(() => {
-  if (track.value?.isPodcast) return false
-  const artist = (track.value?.artists || [])[0] || track.value?.artist || ''
-  const title = track.value?.name || track.value?.title || ''
-  return !!artist.trim() && !!title.trim()
-})
-
-function goSimilar() {
-  const artist = (track.value?.artists || [])[0] || track.value?.artist || ''
-  const title = track.value?.name || track.value?.title || ''
-  if (!artist.trim() || !title.trim()) return
-  router.push({ name: 'Similar', query: { artist, track: title } })
-}
-
-// A stream that isn't in the library yet can be queued from here; while
-// queued it spins instead of queueing a duplicate.
-const streamDownloadable = computed(
-  () =>
-    !!track.value?.stream &&
-    !!track.value.video_id &&
-    !library.hasSong(trackArtist.value, trackTitle.value)
-)
-const pendingSong = computed(() => {
-  if (!streamDownloadable.value) return null
-  const tr = track.value
-  return {
-    name: trackTitle.value,
-    artists: tr.artist ? [tr.artist] : [],
-    artist: tr.artist || '',
-    album_name: tr.album || '',
-    cover_url: tr.cover && String(tr.cover).startsWith('http') ? tr.cover : '',
-    duration: tr.duration || 0,
-    url: `https://music.youtube.com/watch?v=${tr.video_id}`,
-    youtube_id: tr.video_id,
-  }
-})
-const downloadJob = computed(() => {
-  tracker.queueVersion.value
-  return pendingSong.value ? tracker.getBySong(pendingSong.value) : null
-})
-const downloadBusy = computed(() => {
-  const state = downloadJob.value?.state
-  return state === 'queued' || state === 'active'
-})
-const showMiniDownload = computed(() => !!streamDownloadable.value)
-
-function downloadCurrent() {
-  const song = pendingSong.value
-  if (!song || downloadBusy.value) return
-  if (downloadJob.value?.state === 'failed') dm.retry(song)
-  else {
-    dm.queue(song)
-    ui.toast(t('toast.queuedTracks', { count: 1, name: song.name }), {
-      kind: 'success',
-    })
-  }
-}
-
-// A downloaded track (or a stream that landed in the library while
-// playing) shows a static check where the download button was.
-const showDownloadedCheck = computed(
-  () =>
-    !!track.value &&
-    !track.value.isPodcast &&
-    (!track.value.stream ||
-      library.hasSong(trackArtist.value, trackTitle.value))
-)
 
 // The phone hairline glides like the desktop scrubber (only animated
 // while it's the one on screen).
@@ -471,8 +356,10 @@ const available = computed(() =>
         like: canLike.value,
         lyrics: showLyrics.value,
         output: player.localAudioAvailable.value,
-        library: showMiniDownload.value || showDownloadedCheck.value,
-        similar: canSimilar.value,
+        // Keep the compact mini player uncluttered; these live in Now Playing.
+        shuffle: false,
+        library: false,
+        similar: false,
       })[id] ?? true
   )
 )
@@ -499,13 +386,6 @@ const moreItems = computed(() => {
         icon: player.repeatMode.value === 'one' ? 'repeat-one' : 'repeat',
         checked: player.repeatMode.value !== 'off',
         action: () => player.cycleRepeat(),
-      })
-    } else if (id === 'shuffle') {
-      items.push({
-        label: t('player.shuffle'),
-        icon: 'shuffle',
-        checked: player.shuffle.value,
-        action: () => player.toggleShuffle(),
       })
     } else if (id === 'like') {
       const liked = likes.isLiked(track.value?.file)
@@ -541,25 +421,6 @@ const moreItems = computed(() => {
         icon: local ? 'monitor' : 'speaker',
         checked: local,
         action: () => player.setOutputTarget(local ? 'browser' : 'local'),
-      })
-    } else if (id === 'library' && showMiniDownload.value) {
-      items.push({
-        label: t('actions.downloadItem', { name: trackTitle.value }),
-        icon: 'download',
-        disabled: downloadBusy.value,
-        action: downloadCurrent,
-      })
-    } else if (id === 'library') {
-      items.push({
-        label: t('search.inLibrary'),
-        icon: 'check',
-        disabled: true,
-      })
-    } else if (id === 'similar') {
-      items.push({
-        label: t('similar.findSimilar'),
-        icon: 'wand',
-        action: goSimilar,
       })
     } else if (id === 'close') {
       if (items.length) items.push({ divider: true })
@@ -606,10 +467,10 @@ function commitSeek(value) {
 }
 
 .adjustable-player :is(.transport-section, .utility-section) :deep(button),
-.adjustable-player .track-section :deep(.track-like),
-.adjustable-player .downloaded-check {
+.adjustable-player .track-section :deep(.track-like) {
   width: var(--button-size);
   height: var(--button-size);
+  flex-shrink: 0;
 }
 
 .adjustable-player .transport-section .play-button {
@@ -620,26 +481,32 @@ function commitSeek(value) {
 
 .adjustable-player
   :is(.transport-section, .utility-section, .track-section)
-  :deep(button > svg),
-.adjustable-player .downloaded-check :deep(svg) {
+  :deep(button > svg) {
   width: calc(16px + var(--control-growth) / 2);
   height: calc(16px + var(--control-growth) / 2);
 }
 
-.adjustable-player .utility-section,
-.adjustable-player .player-volume {
+.adjustable-player .utility-section {
   display: flex;
+  min-width: 0;
+}
+
+.adjustable-player .utility-section > :not(.player-volume) {
+  flex-shrink: 0;
 }
 
 .adjustable-player .player-volume {
-  flex: 1;
+  display: flex;
+  flex: 1 1 136px;
+  min-width: 116px;
+  max-width: 210px;
   gap: 4px;
 }
 
 .adjustable-player .player-clock {
   display: inline-grid;
   grid-template-columns: minmax(0, 1fr);
-  width: 112px;
+  width: 96px;
   margin-right: 0;
 }
 
