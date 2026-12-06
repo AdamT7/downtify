@@ -275,6 +275,7 @@ function serializeTrackForServer(track) {
     artists: Array.isArray(track.artists) ? track.artists : undefined,
     album: track.album || '',
     albumArtist: track.albumArtist || '',
+    genre: track.genre || '',
     duration: Number(track.duration) || 0,
     cover: track.cover || '',
     hasCover: Boolean(track.hasCover),
@@ -285,6 +286,7 @@ function serializeTrackForServer(track) {
     stream: Boolean(track.stream),
     video_id: track.video_id || '',
     isPodcast: Boolean(track.isPodcast),
+    isPreview: Boolean(track.isPreview),
     podcastEpisodeId: track.podcastEpisodeId,
     isLiveStream: Boolean(track.isLiveStream),
   }

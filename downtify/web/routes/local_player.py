@@ -29,6 +29,8 @@ from downtify.player.local_audio import (
     effective_local_audio_settings,
     validate_stream_url,
 )
+from downtify.player.play_history import clean_play_id, play_row
+from downtify.services import listens
 from downtify.services import state as app_state
 from downtify.services.state import state
 from downtify.web import deps
@@ -41,6 +43,56 @@ def _require_local_player() -> LocalAudioPlayer:
     if state.local_player is None:
         state.local_player = build_local_player()
     return state.local_player
+
+
+def _listen_artist(track: dict[str, Any]) -> str:
+    album_artist = str(track.get('albumArtist') or '').strip()
+    if album_artist:
+        return album_artist
+    artists = track.get('artists')
+    if isinstance(artists, list):
+        for item in artists:
+            name = str(item or '').strip()
+            if name:
+                return name
+    return str(track.get('artist') or '').strip()
+
+
+async def _record_local_listen(
+    track: dict[str, Any], user_id: int, play_id: str
+) -> None:
+    if user_id <= 0 or track.get('isPodcast') or track.get('isPreview'):
+        return
+    artist = _listen_artist(track)
+    if not artist:
+        return
+    file_path = str(track.get('file') or '').strip()
+    if file_path:
+        if state.discover is not None:
+            await asyncio.to_thread(
+                state.discover.record_listen, artist, None, play_id, user_id
+            )
+        await asyncio.to_thread(
+            listens.note_play, track, artist, None, None, play_id, user_id
+        )
+        return
+    title = str(track.get('title') or '').strip()
+    if track.get('stream') and title and state.play_history is not None:
+        row = play_row(
+            artist=artist,
+            title=title,
+            album=track.get('album', ''),
+            genre=track.get('genre', ''),
+            seconds=track.get('duration', 0),
+        )
+        if row['artist_key']:
+            await asyncio.to_thread(
+                state.play_history.record,
+                user_id,
+                row,
+                None,
+                clean_play_id(play_id),
+            )
 
 
 def build_local_player() -> LocalAudioPlayer:
@@ -67,6 +119,7 @@ def build_local_player() -> LocalAudioPlayer:
         get_settings=lambda: state.settings,
         broadcast=state.connections.broadcast,
         state_path=paths.DATABASE_DIR / 'local_player_state.json',
+        on_listen=_record_local_listen,
     )
 
 
@@ -114,6 +167,7 @@ async def local_player_play_endpoint(request: Request) -> dict[str, Any]:
 
     payload = await deps.json_object(request)
     player = _require_local_player()
+    player.set_active_user(deps.request_user_id(request))
     playlist = payload.get('playlist')
     if playlist is not None and not isinstance(playlist, list):
         raise HTTPException(
@@ -188,10 +242,12 @@ async def local_player_pause_endpoint() -> dict[str, Any]:
 
 
 @router.post('/api/local-player/resume')
-async def local_player_resume_endpoint() -> dict[str, Any]:
+async def local_player_resume_endpoint(request: Request) -> dict[str, Any]:
     """Resume paused local playback."""
 
-    return await _require_local_player().resume()
+    player = _require_local_player()
+    player.set_active_user(deps.request_user_id(request))
+    return await player.resume()
 
 
 @router.post('/api/local-player/stop')
@@ -202,17 +258,21 @@ async def local_player_stop_endpoint() -> dict[str, Any]:
 
 
 @router.post('/api/local-player/next')
-async def local_player_next_endpoint() -> dict[str, Any]:
+async def local_player_next_endpoint(request: Request) -> dict[str, Any]:
     """Advance to the next track in the server queue."""
 
-    return await _require_local_player().next_track()
+    player = _require_local_player()
+    player.set_active_user(deps.request_user_id(request))
+    return await player.next_track()
 
 
 @router.post('/api/local-player/prev')
-async def local_player_prev_endpoint() -> dict[str, Any]:
+async def local_player_prev_endpoint(request: Request) -> dict[str, Any]:
     """Restart the current track (>3s) or jump to the previous track."""
 
-    return await _require_local_player().prev_track()
+    player = _require_local_player()
+    player.set_active_user(deps.request_user_id(request))
+    return await player.prev_track()
 
 
 @router.post('/api/local-player/seek')

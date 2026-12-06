@@ -923,3 +923,160 @@ def test_local_audio_player_persists_volume_across_restarts(
         assert runners[-1].started_with['volume'] == pytest.approx(0.32)
 
     asyncio.run(_run())
+
+
+def test_local_audio_player_records_listen_after_threshold_and_ignores_seeks(
+    monkeypatch, tmp_path
+):
+    song = tmp_path / 'song.mp3'
+    song.write_bytes(b'fake-mp3')
+    runners: list[_FakeRunner] = []
+    events: list[dict[str, Any]] = []
+    recorded: list[tuple[dict[str, Any], int, str]] = []
+
+    async def on_listen(
+        track: dict[str, Any], user_id: int, play_id: str
+    ) -> None:
+        recorded.append((track, user_id, play_id))
+
+    player = _make_test_player(monkeypatch, tmp_path, runners, events)
+    player._on_listen = on_listen
+    player.set_active_user(7)
+
+    async def _run() -> None:
+        await player.play(
+            playlist=[
+                {
+                    'file': 'song.mp3',
+                    'title': 'Midnight',
+                    'artist': 'Air',
+                    'album': 'Moon Safari',
+                    'duration': 100,
+                }
+            ],
+            index=0,
+        )
+        # Jumping straight past the halfway mark must NOT count as a listen.
+        await player.seek(60.0)
+        runners[-1]._on_progress(61.0, 100.0)
+        await asyncio.sleep(0.02)
+        assert not recorded
+
+        # Now actually play 50 seconds in realistic 2-second ticks.
+        pos = 61.0
+        for _ in range(25):
+            pos += 2.0
+            runners[-1]._on_progress(pos, 100.0)
+        await asyncio.sleep(0.05)
+        assert len(recorded) == 1
+        tr, uid, pid = recorded[0]
+        assert uid == 7
+        assert pid.startswith('local-')
+        assert tr['title'] == 'Midnight'
+
+        # Further ticks on the same play must not double-count.
+        runners[-1]._on_progress(pos + 2.0, 100.0)
+        await asyncio.sleep(0.02)
+        assert len(recorded) == 1
+
+    asyncio.run(_run())
+
+
+def test_local_player_http_records_library_and_stream_into_stats(
+    monkeypatch, tmp_path
+):
+    dist_dir = tmp_path / 'dist'
+    dist_dir.mkdir()
+    (dist_dir / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+    dl_dir = tmp_path / 'downloads'
+    dl_dir.mkdir()
+    (dl_dir / 'song.mp3').write_bytes(b'fake-mp3')
+    monkeypatch.setenv('DOWNTIFY_DISABLE_AUTH', 'true')
+    monkeypatch.setattr(paths, 'DOWNLOAD_DIR', dl_dir)
+    monkeypatch.setattr(paths, 'DATABASE_DIR', tmp_path / 'data')
+    monkeypatch.setattr(paths, 'WEB_GUI_LOCATION', str(dist_dir))
+    monkeypatch.setattr(
+        local_audio,
+        'detect_backends',
+        lambda: {
+            'mpg123': '/usr/bin/mpg123',
+            'aplay': None,
+            'mpv': None,
+            'ffmpeg': '/usr/bin/ffmpeg',
+        },
+    )
+
+    runners: list[_FakeRunner] = []
+
+    def factory(backend_name, on_progress, on_playing, on_eof, on_error):
+        r = _FakeRunner(
+            backend_name,
+            on_progress=on_progress,
+            on_playing=on_playing,
+            on_eof=on_eof,
+            on_error=on_error,
+        )
+        runners.append(r)
+        return r
+
+    app = build_app()
+    with TestClient(app) as client:
+        assert state.local_player is not None
+        state.local_player._runner_factory = factory
+
+        async def _fake_resolve(video_id: str, duration: float) -> str:
+            del video_id, duration
+            return 'https://example.invalid/audio.m4a'
+
+        state.local_player._resolve_stream = _fake_resolve
+
+        # 1) Play a library file on server speakers and advance past 50%.
+        res = client.post(
+            '/api/local-player/play',
+            json={
+                'playlist': [
+                    {
+                        'file': 'song.mp3',
+                        'title': 'Playground Love',
+                        'artist': 'Air',
+                        'album': 'Virgin Suicides',
+                        'genre': 'Electronic',
+                        'duration': 60,
+                    }
+                ],
+                'index': 0,
+            },
+        )
+        assert res.status_code == 200
+        for sec in range(2, 34, 2):
+            runners[-1]._on_progress(float(sec), 60.0)
+
+        # 2) Play a streamed YouTube track and advance past 50%.
+        res2 = client.post(
+            '/api/local-player/play',
+            json={
+                'playlist': [
+                    {
+                        'file': '',
+                        'stream': True,
+                        'video_id': 'dQw4w9WgXcQ',
+                        'title': 'Teardrop',
+                        'artist': 'Massive Attack',
+                        'album': 'Mezzanine',
+                        'duration': 60,
+                    }
+                ],
+                'index': 0,
+            },
+        )
+        assert res2.status_code == 200
+        for sec in range(2, 34, 2):
+            runners[-1]._on_progress(float(sec), 60.0)
+
+        # Verify Stats reports both server-side plays (even with no browser tab).
+        stats_res = client.get('/api/stats?days=30')
+        assert stats_res.status_code == 200
+        body = stats_res.json()
+        assert body['listening']['plays'] == 2
+        artists = {row['name'] for row in body['listening']['top_artists']}
+        assert artists == {'Air', 'Massive Attack'}

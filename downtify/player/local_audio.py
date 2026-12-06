@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from array import array
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -61,6 +62,9 @@ PCM_CHUNK_BYTES = (
 )
 ALSA_BUFFER_US = 80000  # 80 ms ALSA ring buffer (default is 500 ms)
 ALSA_PERIOD_US = 20000  # 20 ms ALSA period
+LISTEN_MIN_DURATION = 30.0
+LISTEN_MAX_SECONDS = 240.0
+_LISTEN_MAX_TICK = 3.5
 
 _DEVICE_RE = re.compile(r'^[A-Za-z0-9_.:,=/-]{1,128}$')
 _NON_MP3_EXTS = frozenset({
@@ -1367,6 +1371,14 @@ def _default_runner_factory(
     )
 
 
+def listen_threshold(duration: float) -> float:
+    """Seconds a track must play before it counts as a listen."""
+
+    if not (duration >= LISTEN_MIN_DURATION):
+        return float('inf')
+    return min(duration / 2.0, LISTEN_MAX_SECONDS)
+
+
 def _clean_track(raw: Any) -> Optional[dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
@@ -1384,6 +1396,7 @@ def _clean_track(raw: Any) -> Optional[dict[str, Any]]:
         'albumArtist': str(
             raw.get('albumArtist') or raw.get('album_artist') or ''
         ).strip(),
+        'genre': str(raw.get('genre') or '').strip(),
         'duration': float(raw.get('duration') or 0),
         'cover': str(raw.get('cover') or '').strip(),
         'hasCover': bool(raw.get('hasCover', raw.get('has_cover', False))),
@@ -1394,6 +1407,7 @@ def _clean_track(raw: Any) -> Optional[dict[str, Any]]:
         'stream': bool(raw.get('stream', False)),
         'video_id': video_id,
         'isPodcast': bool(raw.get('isPodcast', False)),
+        'isPreview': bool(raw.get('isPreview', False)),
         'isLiveStream': bool(raw.get('isLiveStream', False)),
     }
     if raw.get('podcastEpisodeId') is not None:
@@ -1415,6 +1429,9 @@ class LocalAudioPlayer:
         broadcast: Optional[BroadcastFn] = None,
         runner_factory: Optional[RunnerFactory] = None,
         state_path: Optional[Path] = None,
+        on_listen: Optional[
+            Callable[[dict[str, Any], int, str], Awaitable[None]]
+        ] = None,
     ) -> None:
         self._resolve_library = resolve_library
         self._resolve_stream = resolve_stream
@@ -1422,6 +1439,7 @@ class LocalAudioPlayer:
         self._broadcast = broadcast
         self._runner_factory = runner_factory or _default_runner_factory
         self._state_path = state_path
+        self._on_listen = on_listen
 
         self._lock = asyncio.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1437,6 +1455,11 @@ class LocalAudioPlayer:
         self.duration: float = 0.0
         self.volume: float = 0.85
         self.is_muted: bool = False
+        self._owner_user_id: int = 0
+        self._listen_play_id: str = ''
+        self._listen_played: float = 0.0
+        self._listen_last_pos: float = 0.0
+        self._listen_counted: bool = False
         self._load_persisted_state()
         self.playback_rate: float = 1.0
         self.repeat_mode: str = 'off'  # 'off' | 'all' | 'one'
@@ -1478,6 +1501,50 @@ class LocalAudioPlayer:
         except OSError:
             logger.opt(exception=True).debug(
                 'Could not persist local player volume'
+            )
+
+    def set_active_user(self, user_id: int) -> None:
+        """Remember which account controls server playback for Stats."""
+
+        if user_id > 0:
+            self._owner_user_id = int(user_id)
+
+    def _reset_listen_locked(self, start_pos: float = 0.0) -> None:
+        self._listen_play_id = f'local-{uuid.uuid4().hex[:24]}'
+        self._listen_played = 0.0
+        self._listen_last_pos = max(0.0, float(start_pos))
+        self._listen_counted = False
+
+    def _maybe_record_listen_locked(self) -> None:
+        if (
+            self._listen_counted
+            or self._on_listen is None
+            or self._owner_user_id <= 0
+            or not (0 <= self.current_index < len(self.playlist))
+        ):
+            return
+        track = self.playlist[self.current_index]
+        dur = self.duration or float(track.get('duration') or 0)
+        if self._listen_played < listen_threshold(dur):
+            return
+        self._listen_counted = True
+        snapshot = {**track, 'duration': dur}
+        self._schedule(
+            self._emit_listen(
+                snapshot, self._owner_user_id, self._listen_play_id
+            )
+        )
+
+    async def _emit_listen(
+        self, track: dict[str, Any], user_id: int, play_id: str
+    ) -> None:
+        if self._on_listen is None:
+            return
+        try:
+            await self._on_listen(track, user_id, play_id)
+        except Exception:
+            logger.opt(exception=True).debug(
+                'Local player listen recording failed'
             )
 
     def config(self) -> dict[str, Any]:
@@ -1753,9 +1820,15 @@ class LocalAudioPlayer:
         async with self._lock:
             if gen != self._generation or not self.is_playing:
                 return
-            self.current_time = max(0.0, pos)
+            clamped_pos = max(0.0, pos)
+            step = clamped_pos - self._listen_last_pos
+            if 0 < step <= _LISTEN_MAX_TICK:
+                self._listen_played += step
+            self._listen_last_pos = clamped_pos
+            self.current_time = clamped_pos
             if dur is not None and dur > 0:
                 self.duration = dur
+            self._maybe_record_listen_locked()
         await self._emit(force=False)
 
     async def _handle_playing(self, gen: int) -> None:
@@ -1823,6 +1896,7 @@ class LocalAudioPlayer:
         self.is_playing = True
         self.current_time = max(0.0, float(position))
         self.duration = float(track.get('duration') or 0)
+        self._reset_listen_locked(self.current_time)
         await self._emit(force=True)
 
         gen = self._generation
@@ -2036,6 +2110,7 @@ class LocalAudioPlayer:
             upper = self.duration if self.duration > 0 else float('inf')
             clamped = max(0.0, min(upper, float(position)))
             self.current_time = clamped
+            self._listen_last_pos = clamped
             if self.is_playing:
                 if self._runner is not None and self._runner.seek(clamped):
                     await self._emit(force=True)

@@ -222,5 +222,12 @@ describe('reporting a listen from the player', () => {
     player.duration.value = 600
     await play(libraryTrack({ file: 'Long.mp3', duration: 600 }))
     expect(api.recordListen).toHaveBeenCalledTimes(1)
+
+    // When playing on server speakers (local output), the server records
+    // listens itself — the browser must not send duplicates.
+    player.outputTarget = ref('local')
+    player.duration.value = 180
+    await play(libraryTrack({ file: 'Server.mp3', duration: 180 }))
+    expect(api.recordListen).toHaveBeenCalledTimes(1)
   })
 })

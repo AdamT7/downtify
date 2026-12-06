@@ -230,7 +230,21 @@ function startListenTracking() {
     counted = false
   })
 
+  if (player.outputTarget) {
+    watch(player.outputTarget, () => {
+      played = 0
+      last = player.currentTime.value || 0
+      counted = false
+    })
+  }
+
   watch(player.currentTime, (now) => {
+    // Server-side ALSA playback records its own listens in LocalAudioPlayer
+    // so closed tabs, locked phones, and multiple open tabs all count once.
+    if (player.outputTarget?.value === 'local') {
+      last = now
+      return
+    }
     played = addPlayed(played, last, now)
     // Back to the start (repeat one, or "previous" on the same song)
     // is a new play.
