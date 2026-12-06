@@ -113,7 +113,19 @@ let lastPositionStateAt = 0
 
 const LOCAL_VOLUME_THROTTLE_MS = 35
 
-/** Build a tiny 1-second 8 kHz mono silent WAV Blob URL (zero amplitude). */
+/**
+ * Build a 10-second 8 kHz 16-bit mono WAV Blob URL carrying an inaudible
+ * 20 Hz infrasonic sine wave at ~-63 dBFS (amplitude 32 / 32767).
+ *
+ * Why 10 s and -63 dBFS instead of 1 s of zeros:
+ *  - Chromium ignores `<audio>` shorter than 5 s for Media Session
+ *    (Android lockscreen & notification controls never appear).
+ *  - Chromium's `AudioStreamMonitor` filters out streams below -72.25 dBFS
+ *    as silent and suppresses the Android media notification.
+ *  - 20 Hz at -63 dBFS is well above -72.25 dBFS yet far below phone
+ *    speakers' physical frequency response (~200 Hz+), so it is completely
+ *    inaudible while keeping Android/iOS lockscreen controls active.
+ */
 function getSilentWavUrl() {
   if (silentWavUrl) return silentWavUrl
   if (
@@ -124,7 +136,9 @@ function getSilentWavUrl() {
     return ''
   }
   const sampleRate = 8000
-  const dataSize = sampleRate
+  const durationSeconds = 10
+  const numSamples = sampleRate * durationSeconds
+  const dataSize = numSamples * 2 // 16-bit mono
   const buf = new ArrayBuffer(44 + dataSize)
   const view = new DataView(buf)
   const writeStr = (off, s) => {
@@ -138,21 +152,30 @@ function getSilentWavUrl() {
   view.setUint16(20, 1, true) // PCM format
   view.setUint16(22, 1, true) // mono
   view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate, true) // byte rate
-  view.setUint16(32, 1, true) // block align
-  view.setUint16(34, 8, true) // 8-bit unsigned PCM
+  view.setUint32(28, sampleRate * 2, true) // byte rate (sampleRate * 2 bytes)
+  view.setUint16(32, 2, true) // block align
+  view.setUint16(34, 16, true) // 16-bit signed PCM
   writeStr(36, 'data')
   view.setUint32(40, dataSize, true)
-  new Uint8Array(buf, 44).fill(0x80) // digital silence for 8-bit unsigned PCM
+  const freq = 20
+  const amp = 32 // ~-63 dBFS RMS, above Chromium's -72.25 dBFS silence gate
+  const twoPiFOverFs = (2 * Math.PI * freq) / sampleRate
+  for (let i = 0; i < numSamples; i++) {
+    const sample = Math.round(Math.sin(twoPiFOverFs * i) * amp)
+    view.setInt16(44 + i * 2, sample, true)
+  }
   silentWavUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))
   return silentWavUrl
 }
 
+let keepAliveNeedsGesture = false
+
 /**
  * Keep the OS Media Session (Android/iOS lockscreen & notification shade
  * controls) alive and responsive while audio plays on the remote Linux ALSA
- * speakers. Without an actively playing browser audio element, mobile OSes
- * ignore lockscreen/notification media buttons and suspend the tab.
+ * speakers. Without an actively playing browser audio element (>= 5 s,
+ * audible to Chromium's power monitor), mobile OSes suppress the media
+ * notification and suspend the tab when the screen locks.
  */
 function syncLocalKeepAlive(shouldRun = isLocalOutput() && isPlaying.value) {
   if (typeof Audio === 'undefined') return
@@ -162,15 +185,38 @@ function syncLocalKeepAlive(shouldRun = isLocalOutput() && isPlaying.value) {
       if (!url) return
       keepAliveAudio = new Audio(url)
       keepAliveAudio.loop = true
-      // Must remain unmuted (digital zero-amplitude PCM) or Chrome/Safari
-      // suppresses Media Session controls.
-      keepAliveAudio.volume = 0.01
+      keepAliveAudio.volume = 1
+      keepAliveAudio.addEventListener('playing', () => {
+        keepAliveNeedsGesture = false
+        updateMediaSession(currentTrack.value)
+        updateMediaSessionPosition(true)
+      })
+      keepAliveAudio.addEventListener('loadedmetadata', () => {
+        updateMediaSessionPosition(true)
+      })
+      keepAliveAudio.addEventListener('seeked', () => {
+        updateMediaSessionPosition(true)
+      })
     }
     if (keepAliveAudio.paused) {
-      keepAliveAudio.play().catch(() => {})
+      keepAliveAudio.play().then(
+        () => {
+          keepAliveNeedsGesture = false
+          updateMediaSession(currentTrack.value)
+          updateMediaSessionPosition(true)
+        },
+        () => {
+          // Blocked by autoplay policy (e.g. opened page while server was
+          // already playing): retry on the user's next tap anywhere.
+          keepAliveNeedsGesture = true
+        }
+      )
     }
-  } else if (keepAliveAudio && !keepAliveAudio.paused) {
-    keepAliveAudio.pause()
+  } else {
+    keepAliveNeedsGesture = false
+    if (keepAliveAudio && !keepAliveAudio.paused) {
+      keepAliveAudio.pause()
+    }
   }
 }
 
@@ -1455,6 +1501,15 @@ if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       }
     })
   }
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      if (keepAliveNeedsGesture && isLocalOutput() && isPlaying.value) {
+        syncLocalKeepAlive(true)
+      }
+    },
+    { passive: true }
+  )
   setInterval(() => {
     if (isPlaying.value && !isLocalOutput()) saveSession()
   }, 5000)
