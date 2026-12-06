@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import (
     Any,
     Optional,
@@ -90,7 +91,26 @@ async def websocket_endpoint(
     )
     try:
         while True:
-            await ws.receive_text()
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if (
+                isinstance(msg, dict)
+                and msg.get('type') == 'local_player_volume'
+                and state.local_player is not None
+            ):
+                vol = msg.get('volume')
+                muted = msg.get('muted')
+                try:
+                    vol_val = float(vol) if vol is not None else None
+                except (TypeError, ValueError):
+                    vol_val = None
+                muted_val = bool(muted) if muted is not None else None
+                await state.local_player.set_volume(
+                    volume=vol_val, muted=muted_val
+                )
     except WebSocketDisconnect:
         state.connections.disconnect(client_id)
     except Exception:

@@ -105,7 +105,88 @@ let restoreTime = 0
 let playbackAttempt = 0
 let localVolumeTimer = null
 let lastLocalVolumeSentAt = 0
+let localVolumeThrottleAt = 0
 let localStateBootstrapped = false
+let keepAliveAudio = null
+let silentWavUrl = ''
+let lastPositionStateAt = 0
+
+const LOCAL_VOLUME_THROTTLE_MS = 35
+
+/** Build a tiny 1-second 8 kHz mono silent WAV Blob URL (zero amplitude). */
+function getSilentWavUrl() {
+  if (silentWavUrl) return silentWavUrl
+  if (
+    typeof Blob === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return ''
+  }
+  const sampleRate = 8000
+  const dataSize = sampleRate
+  const buf = new ArrayBuffer(44 + dataSize)
+  const view = new DataView(buf)
+  const writeStr = (off, s) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + dataSize, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true) // PCM chunk size
+  view.setUint16(20, 1, true) // PCM format
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate, true) // byte rate
+  view.setUint16(32, 1, true) // block align
+  view.setUint16(34, 8, true) // 8-bit unsigned PCM
+  writeStr(36, 'data')
+  view.setUint32(40, dataSize, true)
+  new Uint8Array(buf, 44).fill(0x80) // digital silence for 8-bit unsigned PCM
+  silentWavUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))
+  return silentWavUrl
+}
+
+/**
+ * Keep the OS Media Session (Android/iOS lockscreen & notification shade
+ * controls) alive and responsive while audio plays on the remote Linux ALSA
+ * speakers. Without an actively playing browser audio element, mobile OSes
+ * ignore lockscreen/notification media buttons and suspend the tab.
+ */
+function syncLocalKeepAlive(shouldRun = isLocalOutput() && isPlaying.value) {
+  if (typeof Audio === 'undefined') return
+  if (shouldRun) {
+    if (!keepAliveAudio) {
+      const url = getSilentWavUrl()
+      if (!url) return
+      keepAliveAudio = new Audio(url)
+      keepAliveAudio.loop = true
+      // Must remain unmuted (digital zero-amplitude PCM) or Chrome/Safari
+      // suppresses Media Session controls.
+      keepAliveAudio.volume = 0.01
+    }
+    if (keepAliveAudio.paused) {
+      keepAliveAudio.play().catch(() => {})
+    }
+  } else if (keepAliveAudio && !keepAliveAudio.paused) {
+    keepAliveAudio.pause()
+  }
+}
+
+function sendLocalVolumeNow(payload) {
+  lastLocalVolumeSentAt = Date.now()
+  localVolumeThrottleAt = lastLocalVolumeSentAt
+  if (
+    typeof API?.sendLocalPlayerVolume === 'function' &&
+    API.sendLocalPlayerVolume(payload)
+  ) {
+    return
+  }
+  if (typeof API?.localPlayerVolume === 'function') {
+    void handleLocalApiResponse(API.localPlayerVolume(payload))
+  }
+}
 
 function isLocalOutput() {
   return outputTarget.value === 'local'
@@ -265,6 +346,7 @@ async function setOutputTarget(target) {
       audio.pause()
     }
     outputTarget.value = 'local'
+    if (wasPlaying) syncLocalKeepAlive(true)
     try {
       storage()?.setItem(OUTPUT_KEY, 'local')
     } catch {
@@ -711,6 +793,7 @@ function startAudio(a, index) {
     currentTime.value = 0
     isBuffering.value = true
     isPlaying.value = true
+    syncLocalKeepAlive(true)
     if (typeof API?.localPlayerPlay === 'function') {
       void handleLocalApiResponse(
         API.localPlayerPlay({
@@ -881,6 +964,7 @@ function play() {
       return
     }
     isPlaying.value = true
+    syncLocalKeepAlive(true)
     if (typeof API?.localPlayerResume === 'function') {
       void handleLocalApiResponse(API.localPlayerResume())
     }
@@ -922,10 +1006,11 @@ function toggle() {
 }
 
 function seek(seconds) {
-  const max = duration.value || 0
-  const clamped = Math.max(0, Math.min(max, seconds))
+  const max = duration.value > 0 ? duration.value : Infinity
+  const clamped = Math.max(0, Math.min(max, Number(seconds) || 0))
   if (isLocalOutput()) {
     currentTime.value = clamped
+    updateMediaSessionPosition(true)
     if (typeof API?.localPlayerSeek === 'function') {
       void handleLocalApiResponse(API.localPlayerSeek(clamped))
     }
@@ -934,6 +1019,7 @@ function seek(seconds) {
   const a = ensureAudio()
   a.currentTime = clamped
   currentTime.value = clamped
+  updateMediaSessionPosition(true)
 }
 
 function seekRatio(ratio) {
@@ -945,7 +1031,7 @@ function seekBy(delta) {
   seek(currentTime.value + delta)
 }
 
-function setVolume(v) {
+function setVolume(v, { immediate = false } = {}) {
   const clamped = Math.max(0, Math.min(1, v))
   volume.value = clamped
   if (clamped > 0 && isMuted.value) {
@@ -953,16 +1039,22 @@ function setVolume(v) {
     if (audio) audio.muted = false
   }
   if (isLocalOutput()) {
-    lastLocalVolumeSentAt = Date.now()
-    if (localVolumeTimer) clearTimeout(localVolumeTimer)
-    localVolumeTimer = setTimeout(() => {
-      localVolumeTimer = null
-      if (typeof API?.localPlayerVolume === 'function') {
-        void handleLocalApiResponse(
-          API.localPlayerVolume({ volume: volume.value, muted: isMuted.value })
-        )
+    const now = Date.now()
+    lastLocalVolumeSentAt = now
+    const payload = { volume: volume.value, muted: isMuted.value }
+    if (immediate || now - localVolumeThrottleAt >= LOCAL_VOLUME_THROTTLE_MS) {
+      if (localVolumeTimer) {
+        clearTimeout(localVolumeTimer)
+        localVolumeTimer = null
       }
-    }, 80)
+      sendLocalVolumeNow(payload)
+    } else if (!localVolumeTimer) {
+      const wait = LOCAL_VOLUME_THROTTLE_MS - (now - localVolumeThrottleAt)
+      localVolumeTimer = setTimeout(() => {
+        localVolumeTimer = null
+        sendLocalVolumeNow({ volume: volume.value, muted: isMuted.value })
+      }, wait)
+    }
     return
   }
   if (audio) audio.volume = clamped
@@ -976,12 +1068,11 @@ function setVolume(v) {
 function toggleMute() {
   isMuted.value = !isMuted.value
   if (isLocalOutput()) {
-    lastLocalVolumeSentAt = Date.now()
-    if (typeof API?.localPlayerVolume === 'function') {
-      void handleLocalApiResponse(
-        API.localPlayerVolume({ muted: isMuted.value })
-      )
+    if (localVolumeTimer) {
+      clearTimeout(localVolumeTimer)
+      localVolumeTimer = null
     }
+    sendLocalVolumeNow({ volume: volume.value, muted: isMuted.value })
     return
   }
   if (audio) audio.muted = isMuted.value
@@ -1161,6 +1252,47 @@ const upcoming = computed(() => {
 })
 
 // ── Media Session (lock screen / headset / keyboard media keys) ──────
+function updateMediaSessionPosition(force = false) {
+  if (
+    typeof navigator === 'undefined' ||
+    !('mediaSession' in navigator) ||
+    typeof navigator.mediaSession.setPositionState !== 'function'
+  ) {
+    return
+  }
+  const now = Date.now()
+  if (!force && now - lastPositionStateAt < 1000) return
+  lastPositionStateAt = now
+  const dur = Number(duration.value)
+  if (!Number.isFinite(dur) || dur <= 0) {
+    try {
+      navigator.mediaSession.setPositionState(null)
+    } catch {
+      // ignore
+    }
+    return
+  }
+  const pos = Math.max(0, Math.min(dur, Number(currentTime.value) || 0))
+  const rate = Math.max(0.5, Math.min(3, Number(playbackRate.value) || 1))
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: dur,
+      playbackRate: isPlaying.value ? rate : 0,
+      position: pos,
+    })
+  } catch {
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: dur,
+        playbackRate: rate,
+        position: pos,
+      })
+    } catch {
+      // Unsupported position state on this browser.
+    }
+  }
+}
+
 function updateMediaSession(track) {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
     return
@@ -1168,6 +1300,7 @@ function updateMediaSession(track) {
   const session = navigator.mediaSession
   if (!track) {
     session.metadata = null
+    updateMediaSessionPosition(true)
     return
   }
   if (typeof MediaMetadata !== 'undefined') {
@@ -1190,14 +1323,16 @@ function updateMediaSession(track) {
     })
   }
   const handlers = {
-    play,
-    pause,
-    previoustrack: prev,
-    nexttrack: next,
-    seekbackward: () => seekBy(-10),
-    seekforward: () => seekBy(10),
-    seekto: (details) => seek(details.seekTime || 0),
-    stop: pause,
+    play: () => play(),
+    pause: () => pause(),
+    previoustrack: () => prev(),
+    nexttrack: () => next(),
+    seekbackward: (details) => seekBy(-(details?.seekOffset || 10)),
+    seekforward: (details) => seekBy(details?.seekOffset || 10),
+    seekto: (details) => {
+      if (typeof details?.seekTime === 'number') seek(details.seekTime)
+    },
+    stop: () => pause(),
   }
   for (const [action, handler] of Object.entries(handlers)) {
     try {
@@ -1206,9 +1341,10 @@ function updateMediaSession(track) {
       // Unsupported action on this browser.
     }
   }
+  updateMediaSessionPosition(true)
 }
 
-watch(currentTrack, (track) => updateMediaSession(track))
+watch(currentTrack, (track) => updateMediaSession(track), { immediate: true })
 
 // Switched on mid-song: level the current one too (the equalizer ramps
 // to it), instead of waiting for the next.
@@ -1239,11 +1375,15 @@ watch(libraryOnly, (enabled) => {
   currentIndex.value = playlist.value.indexOf(selected)
   if (shuffle.value) buildShuffleOrder()
 })
-watch(isPlaying, (playing) => {
+watch([isPlaying, outputTarget], ([playing]) => {
+  syncLocalKeepAlive()
   if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
   }
+  updateMediaSessionPosition(true)
 })
+watch([duration, playbackRate], () => updateMediaSessionPosition(true))
+watch(currentTime, () => updateMediaSessionPosition(false))
 
 // ── Persist the session across reloads ───────────────────────────────
 function saveSession() {
@@ -1308,6 +1448,13 @@ if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
   window.addEventListener('pagehide', () => {
     if (!isLocalOutput()) saveSession()
   })
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && isLocalOutput()) {
+        void refreshLocalAudio({ apply: true })
+      }
+    })
+  }
   setInterval(() => {
     if (isPlaying.value && !isLocalOutput()) saveSession()
   }, 5000)

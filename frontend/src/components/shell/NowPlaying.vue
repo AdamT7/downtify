@@ -473,7 +473,7 @@
                 </UiMenu>
                 <OutputPicker dark />
                 <VolumeControl
-                  width="w-28"
+                  width="w-32"
                   track-class="bg-white/20"
                   fill-class="bg-white"
                   thumb-class="bg-white"
@@ -526,6 +526,7 @@
                   </template>
                 </UiMenu>
                 <OutputPicker dark align="start" />
+                <VolumeControl compact dark />
               </div>
               <div class="flex gap-2">
                 <button

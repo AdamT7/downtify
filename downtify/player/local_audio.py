@@ -48,7 +48,11 @@ PCM_SAMPLE_RATE = 44100
 PCM_CHANNELS = 2
 PCM_BYTES_PER_SAMPLE = 2
 PCM_BYTES_PER_SECOND = PCM_SAMPLE_RATE * PCM_CHANNELS * PCM_BYTES_PER_SAMPLE
-PCM_CHUNK_BYTES = 8192  # ~46 ms at 44.1 kHz stereo 16-bit
+PCM_CHUNK_BYTES = (
+    2048  # ~11.6 ms at 44.1 kHz stereo 16-bit for fast volume response
+)
+ALSA_BUFFER_US = 80000  # 80 ms ALSA ring buffer (default is 500 ms)
+ALSA_PERIOD_US = 20000  # 20 ms ALSA period
 
 _DEVICE_RE = re.compile(r'^[A-Za-z0-9_.:,=/-]{1,128}$')
 _NON_MP3_EXTS = frozenset({
@@ -157,6 +161,18 @@ def validate_stream_url(url: str) -> str:
     if parsed.scheme.lower() not in {'http', 'https'} or not parsed.netloc:
         raise ValueError('Only http:// and https:// stream URLs are supported')
     return candidate
+
+
+def perceptual_gain(volume: float) -> float:
+    """Map linear UI slider ``volume`` in ``[0, 1]`` to perceptual gain.
+
+    Human hearing is logarithmic; squaring the slider gives fine-grained
+    control at quiet/medium levels instead of cramming usable range into
+    the bottom 15% of the bar.
+    """
+
+    v = max(0.0, min(1.0, float(volume)))
+    return v * v
 
 
 def scale_pcm_s16le(data: bytes, gain: float) -> bytes:
@@ -548,6 +564,8 @@ class AplayRunner(BaseRunner):
             str(PCM_CHANNELS),
             '-r',
             str(PCM_SAMPLE_RATE),
+            f'--buffer-time={ALSA_BUFFER_US}',
+            f'--period-time={ALSA_PERIOD_US}',
         ]
         clean_dev = sanitize_device(device)
         if clean_dev and clean_dev != DEFAULT_DEVICE:
@@ -602,7 +620,7 @@ class AplayRunner(BaseRunner):
 
     def _effective_gain(self) -> float:
         with self._vol_lock:
-            return 0.0 if self._muted else self._volume
+            return 0.0 if self._muted else perceptual_gain(self._volume)
 
     def _pump(self, start_pos: float, rate: float) -> None:
         ff = self._ffmpeg
@@ -717,7 +735,7 @@ class Mpg123Runner(BaseRunner):
         self._fallback_attempted = False
 
     def build_remote_command(self, device: str) -> list[str]:
-        cmd = [self._mpg123_bin, '-R', '-o', 'alsa']
+        cmd = [self._mpg123_bin, '-R', '-b', '0', '-o', 'alsa']
         clean_dev = sanitize_device(device)
         if clean_dev and clean_dev != DEFAULT_DEVICE:
             cmd.extend(['-a', clean_dev])
@@ -754,7 +772,7 @@ class Mpg123Runner(BaseRunner):
         atempo = _atempo_filter(rate)
         if atempo:
             filters.append(atempo)
-        gain = 0.0 if muted else max(0.0, min(1.0, float(volume)))
+        gain = 0.0 if muted else perceptual_gain(volume)
         if gain < 0.999:
             filters.append(f'volume={gain:.4f}')
         if filters:
@@ -820,8 +838,8 @@ class Mpg123Runner(BaseRunner):
             text=True,
             bufsize=1,
         )
-        vol_pct = 0 if self._muted else int(round(self._volume * 100))
-        self._send_remote(f'VOLUME {vol_pct}')
+        vol_pct = 0.0 if self._muted else perceptual_gain(self._volume) * 100.0
+        self._send_remote(f'VOLUME {vol_pct:.1f}')
         self._send_remote(f'LOAD {self._target}')
         if self._start_pos > 0.5 and not self._is_url:
             self._send_remote(f'JUMP {self._start_pos:.2f}s')
@@ -978,8 +996,8 @@ class Mpg123Runner(BaseRunner):
         self._muted = bool(muted)
         if not self._remote_mode:
             return False
-        vol_pct = 0 if self._muted else int(round(self._volume * 100))
-        return self._send_remote(f'VOLUME {vol_pct}')
+        vol_pct = 0.0 if self._muted else perceptual_gain(self._volume) * 100.0
+        return self._send_remote(f'VOLUME {vol_pct:.1f}')
 
     def pause(self) -> bool:
         if not self._remote_mode:
@@ -1051,7 +1069,7 @@ class MpvRunner(BaseRunner):
             '--no-video',
             '--no-terminal',
             '--ao=alsa',
-            f'--volume={int(round(max(0.0, min(1.0, volume)) * 100))}',
+            f'--volume={round(perceptual_gain(volume) * 100.0, 1)}',
             f'--mute={"yes" if muted else "no"}',
             f'--speed={max(0.5, min(3.0, rate)):.2f}',
             f'--input-ipc-server={ipc_path}',
@@ -1221,7 +1239,7 @@ class MpvRunner(BaseRunner):
             'command': [
                 'set_property',
                 'volume',
-                round(max(0.0, min(1.0, volume)) * 100, 1),
+                round(perceptual_gain(volume) * 100.0, 1),
             ]
         })
         ok2 = self._send_ipc({

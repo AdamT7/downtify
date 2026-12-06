@@ -159,8 +159,9 @@
           >
             <AppIcon name="check" :size="18" />
           </span>
-          <!-- Phones have no utility section: the close button and the
+          <!-- Phones have no utility section: compact volume, close and the
              More menu end this row there. -->
+          <VolumeControl v-if="isPhone" compact />
           <UiIconButton
             v-if="isPhone && fits('close')"
             icon="x"
@@ -231,7 +232,7 @@
           <VolumeControl
             class="player-volume min-w-0"
             :compact="plan.volume === 'compact'"
-            :width="wide ? 'min-w-8 flex-1' : 'w-20 min-w-8'"
+            :width="wide ? 'min-w-8 flex-1' : 'w-28 min-w-8'"
           />
           <UiIconButton
             v-if="fits('nowPlaying')"

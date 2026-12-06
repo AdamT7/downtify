@@ -264,6 +264,17 @@ function localPlayerVolume(payload) {
   return API.post('/api/local-player/volume', payload)
 }
 
+/** Low-latency volume update over the already-open WebSocket (returns true if sent). */
+function sendLocalPlayerVolume(payload) {
+  if (!socket || socket.readyState !== 1) return false
+  try {
+    socket.send(JSON.stringify({ type: 'local_player_volume', ...payload }))
+    return true
+  } catch {
+    return false
+  }
+}
+
 function localPlayerRate(rate) {
   return API.post('/api/local-player/rate', { rate })
 }
@@ -1589,6 +1600,7 @@ export default {
   localPlayerPrev,
   localPlayerSeek,
   localPlayerVolume,
+  sendLocalPlayerVolume,
   localPlayerRate,
   localPlayerMode,
   localPlayerQueue,

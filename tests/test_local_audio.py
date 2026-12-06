@@ -262,12 +262,16 @@ def test_runner_command_builders():
     assert mpg.build_remote_command('default') == [
         '/usr/bin/mpg123',
         '-R',
+        '-b',
+        '0',
         '-o',
         'alsa',
     ]
     assert mpg.build_remote_command('plughw:0,0') == [
         '/usr/bin/mpg123',
         '-R',
+        '-b',
+        '0',
         '-o',
         'alsa',
         '-a',
@@ -329,9 +333,14 @@ def test_runner_command_builders():
         '2',
         '-r',
         '44100',
+        '--buffer-time=80000',
+        '--period-time=20000',
         '-D',
         'plughw:0,0',
     ]
+    assert local_audio.perceptual_gain(0.0) == pytest.approx(0.0)
+    assert local_audio.perceptual_gain(0.5) == pytest.approx(0.25)
+    assert local_audio.perceptual_gain(1.0) == pytest.approx(1.0)
 
     mpv = MpvRunner(
         mpv_bin='/usr/bin/mpv',
@@ -351,7 +360,7 @@ def test_runner_command_builders():
     )
     assert '--ao=alsa' in mpv_cmd
     assert '--audio-device=alsa/plughw:0,0' in mpv_cmd
-    assert '--volume=75' in mpv_cmd
+    assert '--volume=56.2' in mpv_cmd or '--volume=56.3' in mpv_cmd
     assert '--start=5.000' in mpv_cmd
 
 

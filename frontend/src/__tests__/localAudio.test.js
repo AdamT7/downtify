@@ -95,6 +95,19 @@ describe('player local Linux audio output integration', () => {
         current_time: 30,
       },
     })
+    const sendLocalPlayerVolume = vi.fn().mockReturnValue(true)
+    const mediaHandlers = {}
+    const setPositionState = vi.fn()
+    vi.stubGlobal('navigator', {
+      mediaSession: {
+        metadata: null,
+        playbackState: 'none',
+        setActionHandler: (action, fn) => {
+          mediaHandlers[action] = fn
+        },
+        setPositionState,
+      },
+    })
 
     vi.doMock('/src/model/api', () => ({
       default: {
@@ -124,6 +137,7 @@ describe('player local Linux audio output integration', () => {
         localPlayerPrev: vi.fn().mockResolvedValue({ data: {} }),
         localPlayerSeek,
         localPlayerVolume: vi.fn().mockResolvedValue({ data: {} }),
+        sendLocalPlayerVolume,
         localPlayerRate: vi.fn().mockResolvedValue({ data: {} }),
         localPlayerMode: vi.fn().mockResolvedValue({ data: {} }),
         localPlayerQueue: vi.fn().mockResolvedValue({ data: {} }),
@@ -157,6 +171,20 @@ describe('player local Linux audio output integration', () => {
 
     player.next()
     expect(localPlayerNext).toHaveBeenCalledTimes(1)
+
+    // Fast WebSocket volume path fires immediately on first move
+    player.setVolume(0.42)
+    expect(sendLocalPlayerVolume).toHaveBeenCalledWith({
+      volume: 0.42,
+      muted: false,
+    })
+
+    // OS lockscreen / notification media session handlers route to local server
+    mediaHandlers.seekto?.({ seekTime: 45 })
+    expect(localPlayerSeek).toHaveBeenCalledWith(45)
+    mediaHandlers.nexttrack?.()
+    expect(localPlayerNext).toHaveBeenCalledTimes(2)
+    expect(setPositionState).toHaveBeenCalled()
 
     const streamOk = await player.playStreamUrl(
       'http://ice1.somafm.com/groovesalad-128-mp3'
