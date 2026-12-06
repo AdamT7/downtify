@@ -138,6 +138,7 @@
               </SettingRow>
             </SettingGroup>
             <NormalizationSettings />
+            <LocalAudioSettings />
             <SettingGroup :title="t('settings.playlistsGroup')">
               <SettingRow
                 :label="t('settings.showPublicPlaylists')"
@@ -1477,6 +1478,7 @@ import ConnectionTest from '/src/components/settings/ConnectionTest.vue'
 import PathSuggestInput from '/src/components/settings/PathSuggestInput.vue'
 import PresetPicker from '/src/components/settings/PresetPicker.vue'
 import AccountSettings from '/src/components/settings/AccountSettings.vue'
+import LocalAudioSettings from '/src/components/settings/LocalAudioSettings.vue'
 import NormalizationSettings from '/src/components/settings/NormalizationSettings.vue'
 import NavidromeRatings from '/src/components/settings/NavidromeRatings.vue'
 import ServerPortSetting from '/src/components/settings/ServerPortSetting.vue'

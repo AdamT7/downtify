@@ -137,11 +137,14 @@ useLibrary().load()
 // The account's own preferences (theme, language...) and telling the
 // server what plays here, once someone is signed in.
 watch(
-  () => auth.user.value?.id,
-  (id) => {
-    if (!id) return
-    account.start()
-    account.startPlaybackReports()
+  () => [auth.user.value?.id, auth.authDisabled.value],
+  ([id, disabled]) => {
+    if (!id && !disabled) return
+    if (id) {
+      account.start()
+      account.startPlaybackReports()
+    }
+    void player.refreshLocalAudio()
   },
   { immediate: true }
 )

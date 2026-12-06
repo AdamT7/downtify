@@ -55,9 +55,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /downtify
 
 # Small set of runtime utilities:
-# user management, privilege dropping, init process, and timezone data.
+# user management, privilege dropping, init process, timezone data,
+# and optional Linux ALSA local audio playback (mpg123 + aplay).
 RUN apk update && apk upgrade --no-cache && \
     apk add --no-cache \
+    alsa-utils \
+    mpg123 \
     shadow \
     su-exec \
     tini \

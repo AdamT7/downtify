@@ -11,6 +11,11 @@ services:
     #     condition: service_healthy
     ports:
       - '8000:8000'
+    # Local Linux audio output (play directly on the host speakers via ALSA):
+    # devices:
+    #   - /dev/snd:/dev/snd
+    # group_add:
+    #   - audio
     volumes:
       - ./docker/downloads:/downloads
       - ./docker/data:/data
@@ -35,6 +40,11 @@ services:
       # - DOWNTIFY_COOKIES_FILE=/cookies.txt
       # - TZ=America/Sao_Paulo
       # - DOWNTIFY_MONITOR_SYNC_TIME=03:00
+      # Local Linux ALSA audio output:
+      # - DOWNTIFY_LOCAL_AUDIO=true
+      # - DOWNTIFY_LOCAL_AUDIO_DEFAULT=true
+      # - DOWNTIFY_LOCAL_AUDIO_BACKEND=mpg123
+      # - DOWNTIFY_LOCAL_AUDIO_DEVICE=default
     dns:
       - 1.1.1.1
       - 1.0.0.1

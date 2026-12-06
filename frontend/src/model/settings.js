@@ -115,6 +115,12 @@ const settings = ref({
   verify_downloaded_audio: true,
   search_albums: true,
   mini_player_enabled: true,
+  local_audio: {
+    enabled: true,
+    default_output: false,
+    backend: 'auto',
+    device: 'default',
+  },
 })
 
 const MIN_PARALLEL_DOWNLOADS = 1
@@ -265,6 +271,10 @@ function loadServerSettings() {
             ? rest.external_library.folders
             : settings.value.external_library.folders,
         },
+        local_audio: {
+          ...settings.value.local_audio,
+          ...(rest.local_audio || {}),
+        },
       }
       saved.value = snapshot()
       loaded.value = true
@@ -353,6 +363,10 @@ async function saveSettings() {
         folders: Array.isArray(rest.external_library?.folders)
           ? rest.external_library.folders
           : settings.value.external_library.folders,
+      },
+      local_audio: {
+        ...settings.value.local_audio,
+        ...(rest.local_audio || {}),
       },
     }
     saved.value = snapshot()

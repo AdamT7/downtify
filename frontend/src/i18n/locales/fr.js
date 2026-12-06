@@ -1490,6 +1490,10 @@ export default {
     volume: 'Volume',
     mute: 'Couper le son',
     unmute: 'Rétablir le son',
+    audioOutput: 'Audio output',
+    outputBrowser: 'This browser',
+    outputServer: 'Server speakers (Linux ALSA)',
+    outputServerShort: 'Server',
     playingFrom: {
       album: 'Lecture de l’album',
       playlist: 'Lecture de la playlist',
@@ -1498,6 +1502,7 @@ export default {
       search: 'Lecture depuis la recherche',
 
       podcast: 'Lecture du podcast',
+      stream: 'Playing stream',
     },
     goToAlbum: 'Album',
     goToArtist: 'Artiste',
@@ -2040,6 +2045,35 @@ export default {
       'Partagées avec tout le monde sur ce serveur. Suivez-en une pour la garder dans la barre latérale.',
     navTitle: 'Partagées avec vous',
     showMore: 'Afficher {count} de plus',
+  },
+  localAudio: {
+    title: 'Local Linux audio output (ALSA)',
+    hint: 'Play audio directly through the speakers attached to the Linux server instead of the browser.',
+    activeOutput: 'Play audio on',
+    activeOutputHint:
+      'Switch between this browser and the Linux server speakers.',
+    enable: 'Enable local server speakers',
+    enableHint:
+      'Allow redirecting playback to the Linux host ALSA output (mpg123, aplay, or mpv).',
+    defaultOutput: 'Default to server speakers',
+    defaultOutputHint:
+      'Start new browser sessions targeting the Linux server speakers automatically.',
+    backend: 'Playback backend',
+    backendHint:
+      'Auto prefers mpv, then aplay + ffmpeg, then mpg123 (-o alsa).',
+    backendAuto: 'Auto (best available)',
+    device: 'ALSA output device',
+    deviceHint:
+      'Pick a detected ALSA device or enter a custom device name such as plughw:0,0.',
+    deviceCustom: 'Custom ALSA device',
+    statusReady: 'Ready via {backend} on ALSA device "{device}"',
+    statusUnavailable:
+      'Unavailable on this host (requires Linux with mpg123, aplay + ffmpeg, or mpv)',
+    detected: 'Installed',
+    refreshDevices: 'Refresh devices',
+    streamUrlLabel: 'Direct audio stream URL',
+    playStream: 'Play stream on server',
+    stopServer: 'Stop server playback',
   },
   settings: {
     apps: 'Apps',

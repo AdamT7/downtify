@@ -219,6 +219,63 @@ function prefetchStream(videoId) {
   return API.post('/api/stream/prefetch', { video_id: videoId })
 }
 
+// ── Local Linux (ALSA) server-side audio player ──────────────────────
+function getLocalPlayerState() {
+  return API.get('/api/local-player/state', { quiet: true })
+}
+
+function getLocalPlayerDevices() {
+  return API.get('/api/local-player/devices', { quiet: true })
+}
+
+function localPlayerPlay(payload) {
+  return API.post('/api/local-player/play', payload)
+}
+
+function localPlayerPlayUrl(payload) {
+  return API.post('/api/local-player/play-url', payload)
+}
+
+function localPlayerPause() {
+  return API.post('/api/local-player/pause')
+}
+
+function localPlayerResume() {
+  return API.post('/api/local-player/resume')
+}
+
+function localPlayerStop() {
+  return API.post('/api/local-player/stop')
+}
+
+function localPlayerNext() {
+  return API.post('/api/local-player/next')
+}
+
+function localPlayerPrev() {
+  return API.post('/api/local-player/prev')
+}
+
+function localPlayerSeek(position) {
+  return API.post('/api/local-player/seek', { position })
+}
+
+function localPlayerVolume(payload) {
+  return API.post('/api/local-player/volume', payload)
+}
+
+function localPlayerRate(rate) {
+  return API.post('/api/local-player/rate', { rate })
+}
+
+function localPlayerMode(payload) {
+  return API.post('/api/local-player/mode', payload)
+}
+
+function localPlayerQueue(payload) {
+  return API.put('/api/local-player/queue', payload)
+}
+
 // ── Artist photo & banner ───────────────────────────────────────────
 function getArtistArt(name) {
   return API.get('/api/artists/art', { params: { name } })
@@ -1495,6 +1552,20 @@ export default {
   getSimilarTracks,
   getStreamUrl,
   prefetchStream,
+  getLocalPlayerState,
+  getLocalPlayerDevices,
+  localPlayerPlay,
+  localPlayerPlayUrl,
+  localPlayerPause,
+  localPlayerResume,
+  localPlayerStop,
+  localPlayerNext,
+  localPlayerPrev,
+  localPlayerSeek,
+  localPlayerVolume,
+  localPlayerRate,
+  localPlayerMode,
+  localPlayerQueue,
   getArtistArt,
   getArtistArtBulk,
   searchArtistArt,

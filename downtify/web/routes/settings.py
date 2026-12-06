@@ -56,6 +56,9 @@ from downtify.library.paths_cache import (
     invalidate_library_paths_cache,
 )
 from downtify.metadata import musicbrainz
+from downtify.player.local_audio import (
+    normalize_local_audio_settings,
+)
 from downtify.services import activity as activity_service
 from downtify.services import downloads as download_service
 from downtify.services import library as library_service
@@ -350,6 +353,8 @@ async def update_settings_endpoint(
                     if isinstance(raw_value, dict)
                     else {}
                 })
+            elif key == 'local_audio':
+                state.settings[key] = normalize_local_audio_settings(raw_value)
             elif key == 'lyrics_lrc_beside':
                 state.settings[key] = lyrics.coerce_bool(raw_value, True)
             elif key == 'download_music_videos':
@@ -509,6 +514,14 @@ async def update_settings_endpoint(
             'type': 'music_policy_changed',
             'library_only': library_only.enabled(state.settings),
         })
+    if 'local_audio' in changed and state.local_player is not None:
+        if not state.local_player.config().get('enabled', True):
+            await state.local_player.stop()
+        else:
+            await state.connections.broadcast({
+                'type': 'local_player_state',
+                'state': state.local_player.snapshot(include_devices=True),
+            })
     return state.settings
 
 

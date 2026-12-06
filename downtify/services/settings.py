@@ -26,6 +26,9 @@ from downtify.integrations import (
 from downtify.library.external import (
     effective_external_library,
 )
+from downtify.player.local_audio import (
+    DEFAULT_LOCAL_AUDIO_SETTINGS,
+)
 from downtify.sources import providers, slskd_outage
 from downtify.sources.deemix import DEFAULT_SETTINGS as DEEMIX_DEFAULTS
 from downtify.sources.deemix import (
@@ -255,6 +258,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         'artwork_source': cover_sources.PREFERENCE_HIGHEST,
         'recheck_days': library_upgrade.DEFAULT_RECHECK_DAYS,
     },
+    'local_audio': dict(DEFAULT_LOCAL_AUDIO_SETTINGS),
 }
 
 
@@ -268,6 +272,7 @@ _NESTED_SETTINGS = (
     'navidrome_ratings',
     'library_upgrade',
     'external_library',
+    'local_audio',
 )
 
 

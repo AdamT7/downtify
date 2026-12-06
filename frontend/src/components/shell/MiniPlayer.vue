@@ -225,6 +225,7 @@
             size="sm"
             @click="nowPlaying.open('queue')"
           />
+          <OutputPicker v-if="fits('output')" />
           <!-- Always here: a slider while there's room for one, else a
              button that opens it. -->
           <VolumeControl
@@ -299,6 +300,7 @@ import ExplicitBadge from '../ui/ExplicitBadge.vue'
 import UiIconButton from '../ui/UiIconButton.vue'
 import UiMenu from '../ui/UiMenu.vue'
 import LikeButton from '../player/LikeButton.vue'
+import OutputPicker from '../player/OutputPicker.vue'
 import SeekBar from '../player/SeekBar.vue'
 import { useSmoothTime } from '../player/useSmoothTime'
 import VolumeControl from '../player/VolumeControl.vue'
@@ -464,6 +466,7 @@ const available = computed(() =>
       ({
         like: canLike.value,
         lyrics: showLyrics.value,
+        output: player.localAudioAvailable.value,
         library: showMiniDownload.value || showDownloadedCheck.value,
         similar: canSimilar.value,
       })[id] ?? true
@@ -526,6 +529,14 @@ const moreItems = computed(() => {
         label: t('player.lyrics'),
         icon: 'lyrics',
         action: () => nowPlaying.open('lyrics'),
+      })
+    } else if (id === 'output') {
+      const local = player.outputTarget.value === 'local'
+      items.push({
+        label: local ? t('player.outputBrowser') : t('player.outputServer'),
+        icon: local ? 'monitor' : 'speaker',
+        checked: local,
+        action: () => player.setOutputTarget(local ? 'browser' : 'local'),
       })
     } else if (id === 'library' && showMiniDownload.value) {
       items.push({

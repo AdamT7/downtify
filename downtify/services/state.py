@@ -76,6 +76,7 @@ from downtify.library.visibility import LibraryVisibility
 from downtify.monitor.core import (
     PlaylistMonitorDB,
 )
+from downtify.player.local_audio import LocalAudioPlayer
 from downtify.player.play_history import PlayHistory
 from downtify.player.podcasts import (
     PodcastStore,
@@ -353,6 +354,7 @@ class AppState:
     library_trash: Any = None
     transcoder: Optional[Transcoder] = None
     stream_cache: Optional[StreamCache] = None
+    local_player: Optional[LocalAudioPlayer] = None
     cover_thumbs: Optional[CoverThumbs] = None
     discovery: Any = None
 
@@ -454,6 +456,11 @@ async def shutdown_resources() -> None:
     _shutdown_done = True
 
     logger.info('Downtify shutdown: closing WebSockets and background tasks')
+    if state.local_player is not None:
+        try:
+            state.local_player.shutdown()
+        except Exception:
+            logger.exception('Local audio player: could not stop on shutdown')
     if state.loudness_analyzer is not None:
         await asyncio.to_thread(state.loudness_analyzer.close)
     await state.connections.close_all()

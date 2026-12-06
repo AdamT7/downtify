@@ -155,6 +155,7 @@ from downtify.web.etag import JsonETagMiddleware
 from downtify.web.routes import acoustid as acoustid_routes
 from downtify.web.routes import aurral as aurral_routes
 from downtify.web.routes import backups as backup_routes
+from downtify.web.routes import local_player as local_player_routes
 from downtify.web.routes import navidrome_ratings as navidrome_ratings_routes
 from downtify.web.routes import notifications as notification_routes
 from downtify.web.routes import spotify_companion as spotify_companion_routes
@@ -392,6 +393,7 @@ def _open_library_stores(
     app_state.state.library_sync = LibrarySync(library_db)
     app_state.state.transcoder = transcoder_from_env(paths.DATABASE_DIR)
     app_state.state.stream_cache = stream_cache_from_env(paths.DATABASE_DIR)
+    app_state.state.local_player = local_player_routes.build_local_player()
     app_state.state.cover_thumbs = CoverThumbs(
         paths.DATABASE_DIR / 'cover_thumbs'
     )

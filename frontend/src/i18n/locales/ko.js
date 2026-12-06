@@ -1445,6 +1445,10 @@ export default {
     volume: '음량',
     mute: '음소거',
     unmute: '음소거 해제',
+    audioOutput: 'Audio output',
+    outputBrowser: 'This browser',
+    outputServer: 'Server speakers (Linux ALSA)',
+    outputServerShort: 'Server',
     playingFrom: {
       album: '앨범에서 재생 중',
       playlist: '재생목록에서 재생 중',
@@ -1452,6 +1456,7 @@ export default {
       library: '내 라이브러리에서 재생 중',
       search: '검색 결과에서 재생 중',
       podcast: '팟캐스트에서 재생 중',
+      stream: 'Playing stream',
     },
     goToAlbum: '앨범',
     goToArtist: '아티스트',
@@ -1973,6 +1978,35 @@ export default {
       '이 서버의 모든 사람과 공유됩니다. 팔로우하면 사이드바에 유지됩니다.',
     navTitle: '나에게 공유됨',
     showMore: '{count}개 더 보기',
+  },
+  localAudio: {
+    title: 'Local Linux audio output (ALSA)',
+    hint: 'Play audio directly through the speakers attached to the Linux server instead of the browser.',
+    activeOutput: 'Play audio on',
+    activeOutputHint:
+      'Switch between this browser and the Linux server speakers.',
+    enable: 'Enable local server speakers',
+    enableHint:
+      'Allow redirecting playback to the Linux host ALSA output (mpg123, aplay, or mpv).',
+    defaultOutput: 'Default to server speakers',
+    defaultOutputHint:
+      'Start new browser sessions targeting the Linux server speakers automatically.',
+    backend: 'Playback backend',
+    backendHint:
+      'Auto prefers mpv, then aplay + ffmpeg, then mpg123 (-o alsa).',
+    backendAuto: 'Auto (best available)',
+    device: 'ALSA output device',
+    deviceHint:
+      'Pick a detected ALSA device or enter a custom device name such as plughw:0,0.',
+    deviceCustom: 'Custom ALSA device',
+    statusReady: 'Ready via {backend} on ALSA device "{device}"',
+    statusUnavailable:
+      'Unavailable on this host (requires Linux with mpg123, aplay + ffmpeg, or mpv)',
+    detected: 'Installed',
+    refreshDevices: 'Refresh devices',
+    streamUrlLabel: 'Direct audio stream URL',
+    playStream: 'Play stream on server',
+    stopServer: 'Stop server playback',
   },
   settings: {
     apps: '앱 연동',

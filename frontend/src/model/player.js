@@ -2,6 +2,7 @@
 // the Now playing view, with its queue, shuffle/repeat, sleep timer and
 // OS media controls (Media Session).
 import { ref, computed, watch } from 'vue'
+import API from '/src/model/api'
 import { libraryOnly } from '/src/model/musicPolicy'
 
 import { normalizeTrack } from '/src/lib/library'
@@ -18,6 +19,7 @@ import {
 const VOLUME_KEY = 'downtify-player-volume'
 const RATE_KEY = 'downtify-player-rate'
 const SESSION_KEY = 'downtify-player-session'
+const OUTPUT_KEY = 'downtify-audio-output'
 // Queues past this size aren't persisted across reloads (localStorage
 // quota); the player still works, it just starts empty next time.
 const MAX_PERSISTED_TRACKS = 2000
@@ -73,12 +75,310 @@ const resolving = ref(null)
 // shuffleOrder is a plain array; this makes `upcoming` notice changes.
 const shuffleVersion = ref(0)
 
+// Audio output target: 'browser' (default, this device's <audio>) or
+// 'local' (server-side Linux ALSA speakers via /api/local-player/*).
+const outputTarget = ref('browser')
+const localAudioInfo = ref({
+  available: false,
+  enabled: true,
+  default_output: false,
+  platform: '',
+  has_snd_device: false,
+  backends: {},
+  configured_backend: 'auto',
+  backend: '',
+  device: 'default',
+  devices: [],
+})
+const localAudioActive = ref(false)
+const localAudioAvailable = computed(() =>
+  Boolean(localAudioInfo.value.available && localAudioInfo.value.enabled)
+)
+
 let audio = null
 let shuffleOrder = []
 let shufflePos = 0
 let sleepTimer = null
 let restoreTime = 0
 let playbackAttempt = 0
+let localVolumeTimer = null
+let lastLocalVolumeSentAt = 0
+let localStateBootstrapped = false
+
+function isLocalOutput() {
+  return outputTarget.value === 'local'
+}
+
+function serializeTrackForServer(track) {
+  if (!track) return null
+  return {
+    file: track.file || '',
+    title: track.title || track.name || '',
+    artist: track.artist || '',
+    artists: Array.isArray(track.artists) ? track.artists : undefined,
+    album: track.album || '',
+    albumArtist: track.albumArtist || '',
+    duration: Number(track.duration) || 0,
+    cover: track.cover || '',
+    hasCover: Boolean(track.hasCover),
+    url: track.url || '',
+    format: track.format || '',
+    size: Number(track.size) || 0,
+    explicit: Boolean(track.explicit),
+    stream: Boolean(track.stream),
+    video_id: track.video_id || '',
+    isPodcast: Boolean(track.isPodcast),
+    podcastEpisodeId: track.podcastEpisodeId,
+    isLiveStream: Boolean(track.isLiveStream),
+  }
+}
+
+function applyLocalState(remote, { forceApply = false } = {}) {
+  if (!remote || typeof remote !== 'object') return
+  localAudioInfo.value = {
+    ...localAudioInfo.value,
+    available: Boolean(remote.available),
+    enabled: remote.enabled !== false,
+    default_output: Boolean(remote.default_output),
+    platform: remote.platform ?? localAudioInfo.value.platform,
+    has_snd_device: Boolean(
+      remote.has_snd_device ?? localAudioInfo.value.has_snd_device
+    ),
+    backends: remote.backends || localAudioInfo.value.backends,
+    configured_backend:
+      remote.configured_backend || localAudioInfo.value.configured_backend,
+    backend: remote.backend ?? localAudioInfo.value.backend,
+    device: remote.device || localAudioInfo.value.device,
+    devices: Array.isArray(remote.devices)
+      ? remote.devices
+      : localAudioInfo.value.devices,
+  }
+  localAudioActive.value = Boolean(
+    remote.is_playing ||
+    (Array.isArray(remote.playlist) && remote.playlist.length > 0)
+  )
+
+  if (!localAudioAvailable.value && outputTarget.value === 'local') {
+    outputTarget.value = 'browser'
+    return
+  }
+
+  if (!forceApply && outputTarget.value !== 'local') return
+
+  if (Array.isArray(remote.playlist)) {
+    playlist.value = remote.playlist
+  }
+  if (typeof remote.current_index === 'number') {
+    currentIndex.value = remote.current_index
+  }
+  isPlaying.value = Boolean(remote.is_playing)
+  isBuffering.value = Boolean(remote.is_buffering)
+  if (typeof remote.current_time === 'number') {
+    currentTime.value = remote.current_time
+  }
+  if (typeof remote.duration === 'number') {
+    duration.value = remote.duration
+  }
+  if (
+    typeof remote.volume === 'number' &&
+    Date.now() - lastLocalVolumeSentAt > 350
+  ) {
+    volume.value = remote.volume
+  }
+  if (typeof remote.is_muted === 'boolean') {
+    isMuted.value = remote.is_muted
+  }
+  if (typeof remote.playback_rate === 'number') {
+    playbackRate.value = remote.playback_rate
+  }
+  if (remote.repeat_mode) {
+    repeatMode.value = remote.repeat_mode
+  }
+  if (typeof remote.shuffle === 'boolean') {
+    shuffle.value = remote.shuffle
+  }
+  if (remote.context !== undefined) {
+    context.value = remote.context
+  }
+  playError.value = remote.error ? String(remote.error) : ''
+}
+
+function handleLocalApiResponse(promise) {
+  return promise
+    .then((res) => {
+      if (res?.data) applyLocalState(res.data)
+      return res?.data || null
+    })
+    .catch((err) => {
+      isBuffering.value = false
+      const detail = err?.response?.data?.detail
+      playError.value =
+        typeof detail === 'string' && detail.trim() ? detail : 'unplayable'
+      return null
+    })
+}
+
+async function refreshLocalAudio({ apply = false } = {}) {
+  if (typeof API?.getLocalPlayerState !== 'function') return null
+  try {
+    const res = await API.getLocalPlayerState()
+    const data = res?.data
+    if (!data) return null
+    if (!localStateBootstrapped) {
+      localStateBootstrapped = true
+      const savedOutput = storage()?.getItem(OUTPUT_KEY)
+      const usable = Boolean(data.available && data.enabled !== false)
+      if (
+        usable &&
+        (savedOutput === 'local' || (!savedOutput && data.default_output))
+      ) {
+        if (audio) audio.pause()
+        outputTarget.value = 'local'
+      }
+    }
+    applyLocalState(data, { forceApply: apply })
+    return data
+  } catch {
+    return null
+  }
+}
+
+async function setOutputTarget(target) {
+  const next = target === 'local' ? 'local' : 'browser'
+  if (next === outputTarget.value) return true
+  if (next === 'local') {
+    if (!localAudioAvailable.value) {
+      await refreshLocalAudio()
+      if (!localAudioAvailable.value) return false
+    }
+    const wasPlaying = isPlaying.value
+    const tracks = playlist.value.slice()
+    const idx = currentIndex.value
+    const pos = currentTime.value
+    const ctx = context.value
+    if (audio) {
+      audio.pause()
+    }
+    outputTarget.value = 'local'
+    try {
+      storage()?.setItem(OUTPUT_KEY, 'local')
+    } catch {
+      // ignore
+    }
+    if (
+      tracks.length > 0 &&
+      idx >= 0 &&
+      (wasPlaying || !localAudioActive.value)
+    ) {
+      await handleLocalApiResponse(
+        API.localPlayerPlay({
+          playlist: tracks.map(serializeTrackForServer),
+          index: idx,
+          position: pos,
+          shuffle: shuffle.value,
+          repeat: repeatMode.value,
+          context: ctx,
+          volume: volume.value,
+          muted: isMuted.value,
+          playback_rate: playbackRate.value,
+          autoplay: wasPlaying,
+        })
+      )
+    } else {
+      await refreshLocalAudio({ apply: true })
+    }
+    return true
+  }
+
+  // Switching back from server speakers to this browser
+  const wasPlaying = isPlaying.value
+  const pos = currentTime.value
+  const track = currentTrack.value
+  outputTarget.value = 'browser'
+  try {
+    storage()?.setItem(OUTPUT_KEY, 'browser')
+  } catch {
+    // ignore
+  }
+  if (typeof API?.localPlayerPause === 'function') {
+    API.localPlayerPause().catch(() => {})
+  }
+  if (track && track.url && typeof Audio !== 'undefined') {
+    const a = ensureAudio()
+    restoreTime = pos
+    a.src = track.url
+    a.volume = volume.value
+    a.muted = isMuted.value
+    a.playbackRate = playbackRate.value
+    if (wasPlaying) {
+      startPlayback(a)
+    } else {
+      isPlaying.value = false
+    }
+  } else {
+    isPlaying.value = false
+  }
+  return true
+}
+
+function sendLocalQueueSync() {
+  if (!isLocalOutput() || typeof API?.localPlayerQueue !== 'function') return
+  void handleLocalApiResponse(
+    API.localPlayerQueue({
+      playlist: playlist.value.map(serializeTrackForServer),
+      current_index: currentIndex.value,
+      context: context.value,
+    })
+  )
+}
+
+async function playStreamUrl(
+  url,
+  { title = '', artist = '', cover = '' } = {}
+) {
+  const cleanUrl = String(url || '').trim()
+  if (!cleanUrl) return false
+  if (isLocalOutput()) {
+    const data = await handleLocalApiResponse(
+      API.localPlayerPlayUrl({ url: cleanUrl, title, artist, cover })
+    )
+    return Boolean(data && !data.error)
+  }
+  let fallbackTitle = title.trim()
+  let fallbackArtist = artist.trim()
+  try {
+    const parsed = new URL(cleanUrl)
+    if (!fallbackTitle) {
+      fallbackTitle =
+        parsed.pathname.split('/').filter(Boolean).pop() || parsed.host
+    }
+    if (!fallbackArtist) fallbackArtist = parsed.host
+  } catch {
+    if (!fallbackTitle) fallbackTitle = cleanUrl
+  }
+  playList(
+    [
+      {
+        file: '',
+        title: fallbackTitle,
+        artist: fallbackArtist,
+        album: '',
+        albumArtist: '',
+        duration: 0,
+        cover,
+        hasCover: Boolean(cover),
+        url: cleanUrl,
+        format: 'STREAM',
+        size: 0,
+        explicit: false,
+        stream: false,
+        isLiveStream: true,
+      },
+    ],
+    { context: { type: 'stream', title: fallbackTitle, route: null } }
+  )
+  return true
+}
 
 function ensureAudio() {
   if (audio) return audio
@@ -251,6 +551,7 @@ function insertTracks(files, position) {
     shuffleOrder.splice(at, 0, ...added)
     shuffleVersion.value += 1
   }
+  sendLocalQueueSync()
 }
 
 /** Add to the end of the queue. */
@@ -275,6 +576,7 @@ function moveTrack(from, to) {
   else if (from < current && to >= current) currentIndex.value = current - 1
   else if (from > current && to <= current) currentIndex.value = current + 1
   if (shuffle.value) buildShuffleOrder()
+  sendLocalQueueSync()
 }
 
 function removeAt(index) {
@@ -292,6 +594,8 @@ function removeAt(index) {
     } else {
       playAt(Math.min(index, list.length - 1))
     }
+  } else {
+    sendLocalQueueSync()
   }
 }
 
@@ -304,6 +608,7 @@ function clearUpcoming() {
   playlist.value = [playlist.value[currentIndex.value]]
   currentIndex.value = 0
   if (shuffle.value) buildShuffleOrder()
+  sendLocalQueueSync()
 }
 
 /** Remove files that no longer exist (deleted from the library). */
@@ -329,6 +634,19 @@ function refreshTracks(byFile) {
 }
 
 function stop() {
+  if (isLocalOutput()) {
+    playlist.value = []
+    currentIndex.value = -1
+    currentTime.value = 0
+    duration.value = 0
+    isPlaying.value = false
+    isBuffering.value = false
+    context.value = null
+    if (typeof API?.localPlayerStop === 'function') {
+      void handleLocalApiResponse(API.localPlayerStop())
+    }
+    return
+  }
   pause()
   if (audio) audio.removeAttribute('src')
   playlist.value = []
@@ -343,7 +661,7 @@ function stop() {
 function playAt(index) {
   if (libraryOnly.value && playlist.value[index]?.stream) return
   if (index < 0 || index >= playlist.value.length) return
-  const a = ensureAudio()
+  const a = isLocalOutput() ? null : ensureAudio()
   currentIndex.value = index
   prefetchedFor = -1
   if (shuffle.value) {
@@ -373,6 +691,29 @@ function needsStreamUrl(track) {
 
 function startAudio(a, index) {
   if (libraryOnly.value && playlist.value[index]?.stream) return
+  if (isLocalOutput()) {
+    currentTime.value = 0
+    isBuffering.value = true
+    isPlaying.value = true
+    if (typeof API?.localPlayerPlay === 'function') {
+      void handleLocalApiResponse(
+        API.localPlayerPlay({
+          playlist: playlist.value.map(serializeTrackForServer),
+          index,
+          position: 0,
+          shuffle: shuffle.value,
+          repeat: repeatMode.value,
+          context: context.value,
+          volume: volume.value,
+          muted: isMuted.value,
+          playback_rate: playbackRate.value,
+          autoplay: true,
+        })
+      )
+    }
+    maybePrefetch()
+    return
+  }
   a.src = playlist.value[index].url
   a.currentTime = 0
   // A track change doesn't reliably keep the rate in every browser — a
@@ -414,15 +755,16 @@ function fullyBuffered() {
 /** Resolve an unstored stream track, then play it - or skip past it. */
 async function playUnresolved(index) {
   const track = playlist.value[index]
-  ensureAudio()
+  if (!isLocalOutput()) ensureAudio()
   resolving.value = track
   isBuffering.value = true
   playError.value = ''
   currentTime.value = 0
   duration.value = 0
   let url = ''
+  let videoId = track?.video_id || ''
   try {
-    ;({ url } = await resolveTrackUrl(track))
+    ;({ url, videoId } = await resolveTrackUrl(track))
   } catch {
     url = ''
   } finally {
@@ -443,8 +785,12 @@ async function playUnresolved(index) {
     return
   }
   resolveFailures = 0
-  playlist.value[index] = { ...track, url }
-  startAudio(ensureAudio(), index)
+  playlist.value[index] = {
+    ...track,
+    url,
+    ...(videoId ? { video_id: videoId } : {}),
+  }
+  startAudio(isLocalOutput() ? null : ensureAudio(), index)
 }
 
 /** Resolve the next unstored track while this one plays, one ahead. */
@@ -509,6 +855,21 @@ function startPlayback(a) {
 function play() {
   if (libraryOnly.value && playlist.value[currentIndex.value]?.stream) return
   if (playlist.value.length === 0) return
+  if (isLocalOutput()) {
+    if (currentIndex.value < 0) {
+      playAt(shuffle.value && shuffleOrder.length ? shuffleOrder[0] : 0)
+      return
+    }
+    if (needsStreamUrl(playlist.value[currentIndex.value])) {
+      playAt(currentIndex.value)
+      return
+    }
+    isPlaying.value = true
+    if (typeof API?.localPlayerResume === 'function') {
+      void handleLocalApiResponse(API.localPlayerResume())
+    }
+    return
+  }
   const a = ensureAudio()
   if (currentIndex.value < 0) {
     playAt(shuffle.value && shuffleOrder.length ? shuffleOrder[0] : 0)
@@ -529,6 +890,13 @@ function play() {
 function pause() {
   playbackAttempt += 1
   isBuffering.value = false
+  if (isLocalOutput()) {
+    isPlaying.value = false
+    if (typeof API?.localPlayerPause === 'function') {
+      void handleLocalApiResponse(API.localPlayerPause())
+    }
+    return
+  }
   if (audio) audio.pause()
 }
 
@@ -538,9 +906,16 @@ function toggle() {
 }
 
 function seek(seconds) {
-  const a = ensureAudio()
   const max = duration.value || 0
   const clamped = Math.max(0, Math.min(max, seconds))
+  if (isLocalOutput()) {
+    currentTime.value = clamped
+    if (typeof API?.localPlayerSeek === 'function') {
+      void handleLocalApiResponse(API.localPlayerSeek(clamped))
+    }
+    return
+  }
+  const a = ensureAudio()
   a.currentTime = clamped
   currentTime.value = clamped
 }
@@ -557,26 +932,54 @@ function seekBy(delta) {
 function setVolume(v) {
   const clamped = Math.max(0, Math.min(1, v))
   volume.value = clamped
+  if (clamped > 0 && isMuted.value) {
+    isMuted.value = false
+    if (audio) audio.muted = false
+  }
+  if (isLocalOutput()) {
+    lastLocalVolumeSentAt = Date.now()
+    if (localVolumeTimer) clearTimeout(localVolumeTimer)
+    localVolumeTimer = setTimeout(() => {
+      localVolumeTimer = null
+      if (typeof API?.localPlayerVolume === 'function') {
+        void handleLocalApiResponse(
+          API.localPlayerVolume({ volume: volume.value, muted: isMuted.value })
+        )
+      }
+    }, 80)
+    return
+  }
   if (audio) audio.volume = clamped
   try {
     storage()?.setItem(VOLUME_KEY, String(clamped))
   } catch {
     // ignore
   }
-  if (clamped > 0 && isMuted.value) {
-    isMuted.value = false
-    if (audio) audio.muted = false
-  }
 }
 
 function toggleMute() {
   isMuted.value = !isMuted.value
+  if (isLocalOutput()) {
+    lastLocalVolumeSentAt = Date.now()
+    if (typeof API?.localPlayerVolume === 'function') {
+      void handleLocalApiResponse(
+        API.localPlayerVolume({ muted: isMuted.value })
+      )
+    }
+    return
+  }
   if (audio) audio.muted = isMuted.value
 }
 
 function setPlaybackRate(rate) {
   const clamped = Math.max(0.5, Math.min(3, rate))
   playbackRate.value = clamped
+  if (isLocalOutput()) {
+    if (typeof API?.localPlayerRate === 'function') {
+      void handleLocalApiResponse(API.localPlayerRate(clamped))
+    }
+    return
+  }
   if (audio) audio.playbackRate = clamped
   try {
     storage()?.setItem(RATE_KEY, String(clamped))
@@ -617,6 +1020,12 @@ function prevIndex() {
 }
 
 function next() {
+  if (isLocalOutput()) {
+    if (typeof API?.localPlayerNext === 'function') {
+      void handleLocalApiResponse(API.localPlayerNext())
+    }
+    return
+  }
   const i = nextIndex()
   if (i < 0) {
     pause()
@@ -626,6 +1035,12 @@ function next() {
 }
 
 function prev() {
+  if (isLocalOutput()) {
+    if (typeof API?.localPlayerPrev === 'function') {
+      void handleLocalApiResponse(API.localPlayerPrev())
+    }
+    return
+  }
   const a = ensureAudio()
   if (a.currentTime > 3) {
     seek(0)
@@ -651,7 +1066,11 @@ function onEnded() {
 }
 
 function setRepeat(mode) {
-  if (['off', 'all', 'one'].includes(mode)) repeatMode.value = mode
+  if (!['off', 'all', 'one'].includes(mode)) return
+  repeatMode.value = mode
+  if (isLocalOutput() && typeof API?.localPlayerMode === 'function') {
+    void handleLocalApiResponse(API.localPlayerMode({ repeat: mode }))
+  }
 }
 
 function cycleRepeat() {
@@ -663,6 +1082,9 @@ function cycleRepeat() {
 function setShuffle(v) {
   shuffle.value = !!v
   if (shuffle.value) buildShuffleOrder()
+  if (isLocalOutput() && typeof API?.localPlayerMode === 'function') {
+    void handleLocalApiResponse(API.localPlayerMode({ shuffle: shuffle.value }))
+  }
 }
 
 function toggleShuffle() {
@@ -864,11 +1286,23 @@ function restoreSession() {
 
 if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
   restoreSession()
-  watch([playlist, currentIndex, context, shuffle, repeatMode], saveSession)
-  window.addEventListener('pagehide', saveSession)
+  watch([playlist, currentIndex, context, shuffle, repeatMode], () => {
+    if (!isLocalOutput()) saveSession()
+  })
+  window.addEventListener('pagehide', () => {
+    if (!isLocalOutput()) saveSession()
+  })
   setInterval(() => {
-    if (isPlaying.value) saveSession()
+    if (isPlaying.value && !isLocalOutput()) saveSession()
   }, 5000)
+  if (typeof API?.onMessage === 'function') {
+    API.onMessage((msg) => {
+      if (msg?.type === 'local_player_state') {
+        applyLocalState(msg.state)
+      }
+    })
+  }
+  void refreshLocalAudio()
 }
 
 // ── Public API ───────────────────────────────────────────────────────
@@ -904,6 +1338,13 @@ export function usePlayer() {
     shuffle,
     sleepAt,
     resolving,
+    outputTarget,
+    localAudioAvailable,
+    localAudioInfo,
+    localAudioActive,
+    setOutputTarget,
+    refreshLocalAudio,
+    playStreamUrl,
     setPlaylist,
     playList,
     enqueue,
